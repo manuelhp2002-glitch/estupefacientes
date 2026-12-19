@@ -683,7 +683,104 @@ function buildInventarioRows(meds, grupo) {
 const faseTxt = (fase) => fase === "maestro" ? "MAESTRO" : "RECUENTO FÍSICO";
 const grupoTxtCorto = (g) => g === "IV" ? "INTRAVENOSOS" : "ORALES";
 
-function InventarioSemanal({ onSaved, avisos, meds, medByV, config, inventarios, inicioFecha, inicioGrupo, onConsumidoInicio }) {
+/* ===========================================================================
+   POPOVER compartido (F18/F19) — anclado al disparador, cierra con ✕/fuera/Escape
+   (foco dentro), devuelve el foco al disparador, entra con opacidad+escala, y usa
+   un portal para no recortarse en tablas con scroll horizontal.
+=========================================================================== */
+function Popover({ triggerContent, triggerStyle, triggerTitle, ariaLabel, children }) {
+  const [open, setOpen] = useState(false);
+  const [shown, setShown] = useState(false);
+  const [pos, setPos] = useState(null);
+  const btnRef = useRef(null);
+  const popRef = useRef(null);
+  const reduce = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const cerrar = () => { setOpen(false); setShown(false); setPos(null); if (btnRef.current) btnRef.current.focus(); };
+
+  useEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const b = btnRef.current && btnRef.current.getBoundingClientRect();
+      if (!b) return;
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const w = Math.min(336, vw - 16);
+      const h = popRef.current ? popRef.current.offsetHeight : 240;
+      const left = Math.min(Math.max(8, b.left), vw - w - 8);
+      const abajo = (b.bottom + 8 + h <= vh) || (b.top < h + 16);
+      const top = abajo ? b.bottom + 6 : Math.max(8, b.top - 6 - h);
+      setPos({ top, left, w, origin: abajo ? "top left" : "bottom left" });
+    };
+    place();
+    const raf = requestAnimationFrame(() => { place(); setShown(true); if (popRef.current) popRef.current.focus(); });
+    const onMove = () => place();
+    window.addEventListener("scroll", onMove, true);
+    window.addEventListener("resize", onMove);
+    const onDown = (e) => { if (popRef.current && !popRef.current.contains(e.target) && btnRef.current && !btnRef.current.contains(e.target)) cerrar(); };
+    document.addEventListener("mousedown", onDown);
+    return () => { cancelAnimationFrame(raf); window.removeEventListener("scroll", onMove, true); window.removeEventListener("resize", onMove); document.removeEventListener("mousedown", onDown); };
+    // eslint-disable-next-line
+  }, [open]);
+
+  return (
+    <>
+      <button ref={btnRef} type="button" aria-haspopup="dialog" aria-expanded={open} title={triggerTitle}
+        onClick={(e) => { e.stopPropagation(); setOpen((o) => !o); }} style={triggerStyle}>
+        {triggerContent}
+      </button>
+      {open && createPortal(
+        <div ref={popRef} role="dialog" aria-label={ariaLabel} tabIndex={-1}
+          onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); cerrar(); } }}
+          style={{ position: "fixed", top: pos ? pos.top : -9999, left: pos ? pos.left : -9999, width: pos ? pos.w : 336, zIndex: 90, outline: "none",
+            background: "#fff", border: `1px solid ${C.border}`, borderRadius: 12, boxShadow: "0 12px 32px rgba(15,15,40,0.22)",
+            transformOrigin: pos ? pos.origin : "top left", opacity: shown ? 1 : 0, transform: shown ? "scale(1)" : "scale(0.96)",
+            transition: reduce ? undefined : "opacity .17s cubic-bezier(.23,1,.32,1), transform .17s cubic-bezier(.23,1,.32,1)" }}>
+          <div style={{ display: "flex", justifyContent: "flex-end", padding: "6px 6px 0" }}>
+            <button type="button" onClick={cerrar} aria-label="Cerrar" style={{ background: "transparent", border: "none", cursor: "pointer", color: C.sub, padding: 4, display: "inline-flex", borderRadius: 8 }}><X size={16} /></button>
+          </div>
+          <div style={{ padding: "0 14px 14px" }}>{children}</div>
+        </div>, document.body)}
+    </>
+  );
+}
+
+// Contenido del popover de «pedido en curso» (F18). Nunca muestra CN.
+function ContenidoPedidoEnCurso({ nombre, codigoV, fechaRef, lista, resumen, nivel, onIr }) {
+  return (
+    <div style={{ fontSize: 13, color: C.text }}>
+      <div style={{ fontWeight: 700 }}>{nombre}</div>
+      <div style={{ fontSize: 12, color: C.sub, fontFamily: "monospace" }}>{codigoV} · en curso a {fmtDate(fechaRef)}</div>
+      <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+        {lista.map((p, i) => (
+          <div key={i} style={{ border: `1px solid ${C.border}`, borderRadius: 10, padding: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
+              <b>{fmtDate(p.fechaPedido)}</b>
+              <span style={{ fontSize: 11, color: C.sub }}>{typeof p.diasDesde === "number" ? `hace ${p.diasDesde} día${p.diasDesde === 1 ? "" : "s"}` : ""}</span>
+            </div>
+            <div style={{ fontSize: 12, color: C.sub, marginTop: 4 }}>Vale {p.vale || "—"} · {p.proveedor || "—"} · {p.udsPedidas || "—"} uds</div>
+            <div style={{ marginTop: 6 }}><Badge level={p.estado === "Aviso de llegada" ? "warn" : "info"}>{p.estado}</Badge></div>
+            {p.incidenciasPrevias ? <div style={{ fontSize: 12, color: C.text, marginTop: 6 }}>{p.incidenciasPrevias}</div> : null}
+          </div>
+        ))}
+      </div>
+      {nivel === "crit" && resumen.soloLaboratorio && (
+        <div style={{ marginTop: 10, background: C.redBg, color: C.red, borderRadius: 8, padding: "8px 10px", fontSize: 12 }}>
+          Stock bajo el mínimo. El pedido en curso es a laboratorio y puede no llegar a tiempo: valora un pedido urgente a COFARTE.
+        </div>
+      )}
+      {onIr && <button type="button" onClick={onIr} style={{ ...microBtn, marginTop: 10, width: "100%", justifyContent: "center", background: C.accent, color: "#fff", border: "none" }}><ArrowRight size={14} /> Ver en Registro de Pedidos</button>}
+    </div>
+  );
+}
+
+const chipPedidoStyle = (retrasado) => ({ display: "inline-flex", gap: 4, alignItems: "center", fontSize: 11, fontWeight: 600, padding: "2px 8px", borderRadius: 999, cursor: "pointer", border: "none", whiteSpace: "nowrap", background: retrasado ? C.yellowBg : "#E0E7FF", color: retrasado ? C.yellow : C.accent });
+function textoChipPedido(resumen) {
+  if (resumen.retrasado) return `Pedido hace ${resumen.diasMasAntiguo} d`;
+  if (resumen.n === 1) return `Pedido ${fmtDate(resumen.masReciente.fechaPedido).slice(0, 5)}`;
+  return `${resumen.n} pedidos`;
+}
+
+function InventarioSemanal({ onSaved, avisos, meds, medByV, config, inventarios, inicioFecha, inicioGrupo, onConsumidoInicio, pedidos, onIrAPedidos }) {
   const [grupo, setGrupo] = useState(inicioGrupo || "ORAL");
   const [fecha, setFecha] = useState(inicioFecha || todayISO());
   const [rows, setRows] = useState(() => ({ ORAL: buildInventarioRows(meds, "ORAL"), IV: buildInventarioRows(meds, "IV") }));
@@ -694,6 +791,13 @@ function InventarioSemanal({ onSaved, avisos, meds, medByV, config, inventarios,
   const [cambiosSinGuardar, setCambiosSinGuardar] = useState(false);
 
   const medsGrupo = (g) => (meds || []).filter((m) => m.grupo === g);
+
+  // F18 — pedidos «en curso» por Código V a la fecha del inventario (fechaRef). Solo lectura.
+  const enCursoPorV = useMemo(() => {
+    const m = {};
+    (meds || []).forEach((med) => { m[med.codigoV] = pedidosEnCursoA(med.codigoV, pedidos, fecha, { extraerCodigoV, toDate }); });
+    return m;
+  }, [pedidos, fecha, meds]);
 
   // Si Inicio pide abrir una fecha/grupo concretos (completar un inventario), aplícalo una vez
   useEffect(() => {
@@ -864,7 +968,24 @@ function InventarioSemanal({ onSaved, avisos, meds, medByV, config, inventarios,
                     <td style={td}>{campoInput("maestro")}</td>
                     <td style={td}>{hayRD ? <Badge level={nRD}>{dRD > 0 ? "+" : ""}{dRD}</Badge> : "—"}</td>
                     <td style={td}>{hayDM ? <Badge level={nDM}>{dDM > 0 ? "+" : ""}{dDM}</Badge> : "—"}</td>
-                    <td style={td}>{sl ? <Badge level={sl.level}>{sl.txt}</Badge> : "—"}</td>
+                    <td style={td}>{(() => {
+                      if (!sl) return "—";
+                      const ec = enCursoPorV[r.codigoV] || [];
+                      const res = resumenPedidoEnCurso(ec, fecha, sl.level);
+                      const alerta = sl.level === "warn" || sl.level === "crit";
+                      return (
+                        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                          <Badge level={sl.level}>{sl.txt}</Badge>
+                          {alerta && res.n > 0 && (
+                            <Popover ariaLabel={`Pedido en curso de ${r.nombre}`} triggerTitle="Ver pedido en curso"
+                              triggerStyle={chipPedidoStyle(res.retrasado)}
+                              triggerContent={<><Truck size={12} /> {textoChipPedido(res)}</>}>
+                              <ContenidoPedidoEnCurso nombre={r.nombre} codigoV={r.codigoV} fechaRef={fecha} lista={ec} resumen={res} nivel={sl.level} onIr={onIrAPedidos} />
+                            </Popover>
+                          )}
+                        </div>
+                      );
+                    })()}</td>
                   </tr>
                 );
               })}
@@ -877,7 +998,20 @@ function InventarioSemanal({ onSaved, avisos, meds, medByV, config, inventarios,
         <Card style={{ marginTop: 16, borderColor: C.yellow, background: C.yellowBg }}>
           <div style={{ fontWeight: 700, color: C.text, display: "flex", gap: 8, alignItems: "center" }}><Truck size={17} /> Avisos de reposición del último inventario guardado</div>
           <ul style={{ margin: "10px 0 0", paddingLeft: 20, color: C.text, fontSize: 13 }}>
-            {avisos.map((a, i) => <li key={i} style={{ marginBottom: 4 }}><b>{a.nombre}</b> ({a.codigoV}) — {a.accion} · stock real {a.real}</li>)}
+            {avisos.map((a, i) => {
+              const ec = enCursoPorV[a.codigoV] || [];
+              const res = resumenPedidoEnCurso(ec, fecha, a.level);
+              return (
+                <li key={i} style={{ marginBottom: 4 }}>
+                  <b>{a.nombre}</b> ({a.codigoV}) — {a.accion} · stock real {a.real}
+                  {res.n > 0 && res.masReciente && <> · <Popover ariaLabel={`Pedido en curso de ${a.nombre}`} triggerTitle="Ver pedido en curso"
+                    triggerStyle={{ background: "transparent", border: "none", padding: 0, margin: 0, color: C.accent, cursor: "pointer", font: "inherit", textDecoration: "underline" }}
+                    triggerContent={`pedido en curso del ${fmtDate(res.masReciente.fechaPedido).slice(0, 5)} (vale ${res.masReciente.vale})`}>
+                    <ContenidoPedidoEnCurso nombre={a.nombre} codigoV={a.codigoV} fechaRef={fecha} lista={ec} resumen={res} nivel={a.level} onIr={onIrAPedidos} />
+                  </Popover></>}
+                </li>
+              );
+            })}
           </ul>
         </Card>
       )}
@@ -4089,7 +4223,7 @@ export default function App() {
           </div>
         )}
         {view === "inicio" && <Inicio inventarios={inventarios} incidencias={incidencias} alertas={alertas} resumenAlertas={resumenAlertas} medByV={medByV} config={config} goTo={setView} avisosPrevision={avisosPrevision} hayConsumos={consumos.length > 0} />}
-        {view === "inventario" && <InventarioSemanal onSaved={guardarInventario} avisos={avisosRepo} meds={meds} medByV={medByV} config={config} inventarios={inventarios} inicioFecha={invInicio && invInicio.fecha} inicioGrupo={invInicio && invInicio.grupo} onConsumidoInicio={() => setInvInicio(null)} />}
+        {view === "inventario" && <InventarioSemanal onSaved={guardarInventario} avisos={avisosRepo} meds={meds} medByV={medByV} config={config} inventarios={inventarios} inicioFecha={invInicio && invInicio.fecha} inicioGrupo={invInicio && invInicio.grupo} onConsumidoInicio={() => setInvInicio(null)} pedidos={pedidos} onIrAPedidos={() => setView("pedidos")} />}
         {view === "anteriores" && <InventariosAnteriores inventarios={inventarios} config={config} medByV={medByV} pedidos={pedidos} onEdit={guardarEdicionInventario} onCrearIncidencia={crearIncidenciaDesdeDescuadre} onCompletar={completarInventario} />}
         {view === "prevision" && <Prevision inventarios={inventarios} pedidos={pedidos} consumosGuardados={consumos} onGuardarConsumos={guardarConsumos} />}
         {view === "detector" && <DetectorAlertas onResumen={registrarResumenAlertas} onGuardarCruce={guardarCruce} sheetsConnected={connected} onNombrePaciente={() => notify("⚠️ Posible nombre de paciente detectado y excluido del procesamiento", "crit")} medByV={medByV} />}
