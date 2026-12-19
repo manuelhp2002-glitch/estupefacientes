@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useMemo, useRef, useLayoutEffect } from "react";
+import { createPortal } from "react-dom";
 import * as XLSX from "xlsx";
 import { planSincronizacion } from "./sync/pedidosSheet.js";
 import { makeSupabaseApi } from "./api/supabaseApi.js";
 import { nombreSinCodigoV, numeroAlbaran, filtrarParaAlbaran } from "./albaran/albaran.js";
 import { invRowId, tieneValor, soloEnteroNoNeg, estadoInventario, nivelEstado, borradorKey } from "./inventario/inventarioRapido.js";
+import { pedidosEnCursoA, resumenPedidoEnCurso } from "./inventario/pedidoEnCurso.js";
 import {
   Home, ClipboardList, History, ShieldAlert, PackageSearch, CalendarX,
   AlertTriangle, Plus, Save, X, Upload, Search, CheckCircle2, Clock,
