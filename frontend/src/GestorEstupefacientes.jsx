@@ -6,6 +6,7 @@ import { makeSupabaseApi } from "./api/supabaseApi.js";
 import { nombreSinCodigoV, numeroAlbaran, filtrarParaAlbaran } from "./albaran/albaran.js";
 import { invRowId, tieneValor, soloEnteroNoNeg, estadoInventario, nivelEstado, borradorKey } from "./inventario/inventarioRapido.js";
 import { pedidosEnCursoA, resumenPedidoEnCurso } from "./inventario/pedidoEnCurso.js";
+import { accionesCuadre, fraseAccion, resumenCuadre, ORDEN_TIPO } from "./inventario/comoCuadrar.js";
 import {
   Home, ClipboardList, History, ShieldAlert, PackageSearch, CalendarX,
   AlertTriangle, Plus, Save, X, Upload, Search, CheckCircle2, Clock,
@@ -1329,7 +1330,39 @@ function FichaMedicamento({ open, row, med, pedidos, config, onClose }) {
   );
 }
 
-function InventariosAnteriores({ inventarios, config, medByV, pedidos, onEdit, onCrearIncidencia, onCompletar }) {
+// Títulos de grupo para la lista «Cómo cuadrar» (F19)
+const TITULO_TIPO = { meter: "Meter en el SADE", sacar: "Sacar del SADE", disp: "Dispensación en Maestro", dev: "Devolución en Maestro" };
+
+// Contenido del popover de un descuadre (F19). D07 es la referencia.
+function ContenidoCuadre({ fila, columna, onToggle }) {
+  const a = accionesCuadre([fila]).find((x) => x.columna === columna);
+  if (!a) return <div style={{ fontSize: 13, color: C.sub }}>Sin descuadre que corregir.</div>;
+  const campo = columna === "rd" ? "cuadreHechoRD" : "cuadreHechoDM";
+  const hecho = !!fila[campo];
+  const sistema = columna === "rd" ? "Real−D07 · armario SADE" : "D07−Maestro · DRAGO Farma";
+  const nums = columna === "rd" ? [["REAL", fila.real], ["D07", fila.d07]] : [["D07", fila.d07], ["MAESTRO", fila.maestro]];
+  const explica = a.tipo === "meter" ? "El armario físico tiene menos unidades que D07: añádelas al SADE."
+    : a.tipo === "sacar" ? "El armario físico tiene más unidades que D07: retíralas del SADE."
+    : a.tipo === "disp" ? "Maestro (DRAGO) tiene más que D07: haz una dispensación para igualarlo."
+    : "Maestro (DRAGO) tiene menos que D07: haz una devolución para igualarlo.";
+  return (
+    <div style={{ fontSize: 13, color: C.text }}>
+      <div style={{ fontSize: 12, color: C.sub }}>{sistema}</div>
+      <div style={{ fontWeight: 700 }}>{fila.nombre}</div>
+      <div style={{ fontSize: 16, fontWeight: 800, margin: "8px 0", color: C.accent }}>{fraseAccion(a)}</div>
+      <div style={{ fontSize: 12, color: C.sub }}>{explica}</div>
+      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+        {nums.map(([et, v]) => <span key={et} style={{ background: "#F3F4F6", borderRadius: 8, padding: "4px 8px", fontSize: 12 }}><b>{et}</b> {v}</span>)}
+      </div>
+      {a.grande && <div style={{ marginTop: 10, background: C.yellowBg, color: "#854d0e", borderRadius: 8, padding: "8px 10px", fontSize: 12 }}><b>Descuadre grande:</b> revisa el origen antes de corregir (entrada mal registrada o movimiento que falta).</div>}
+      <label style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 12, fontWeight: 600, cursor: "pointer" }}>
+        <input type="checkbox" checked={hecho} onChange={(e) => onToggle(fila, campo, e.target.checked)} /> Hecho <span style={{ fontWeight: 400, color: C.sub, fontSize: 12 }}>· solo en este inventario</span>
+      </label>
+    </div>
+  );
+}
+
+function InventariosAnteriores({ inventarios, config, medByV, pedidos, onEdit, onCrearIncidencia, onCompletar, onToggleCuadre }) {
   const [grupo, setGrupo] = useState("ORAL");
   const fechas = useMemo(() => [...new Set(inventarios.filter((r) => r.grupo === grupo).map((r) => r.fecha))].sort().reverse(), [inventarios, grupo]);
   const [sel, setSel] = useState(fechas[0] || "");
@@ -1339,12 +1372,21 @@ function InventariosAnteriores({ inventarios, config, medByV, pedidos, onEdit, o
   const [ficha, setFicha] = useState(null); // fila cuyo medicamento se muestra en la ficha (F11)
   const nombreBtn = { background: "none", border: "none", padding: 0, margin: 0, font: "inherit", color: C.text, cursor: "pointer", textAlign: "left", textDecoration: "none" };
   useEffect(() => { if (!fechas.includes(sel)) setSel(fechas[0] || ""); }, [fechas, sel]); // al cambiar de grupo, si la fecha ya no existe en ese grupo, salta a la más reciente
-  useEffect(() => { setEditando(false); setDraft({}); }, [sel, grupo]); // salir de edición al cambiar de fecha/grupo
+  useEffect(() => { setEditando(false); setDraft({}); setVerCuadre(false); }, [sel, grupo]); // salir de edición/cuadre al cambiar de fecha/grupo
 
   const filas = inventarios.filter((r) => r.fecha === sel && r.grupo === grupo);
   const descPorFecha = (f) => inventarios.filter((r) => r.fecha === f && r.grupo === grupo && hayDescuadre(r)).length;
   const medsG = Object.values(medByV || {}).filter((m) => m.grupo === grupo);
   const estadoSel = filas.length ? estadoInventario(filas, medsG) : null;
+
+  // F19 — movimientos para cuadrar este inventario (solo en lectura, no en edición)
+  const [verCuadre, setVerCuadre] = useState(false);
+  const campoCuadre = (columna) => (columna === "rd" ? "cuadreHechoRD" : "cuadreHechoDM");
+  const accionesCuad = editando ? [] : accionesCuadre(filas);
+  const resumenCuad = resumenCuadre(accionesCuad, (a) => {
+    const f = filas.find((x) => x.codigoV === a.codigoV);
+    return !!(f && f[campoCuadre(a.columna)]);
+  });
 
   const val = (r, campo) => (editando && draft[r.id] != null ? draft[r.id][campo] : r[campo]); // valor efectivo (borrador si se edita)
   const setCampo = (id, campo, v) => setDraft((prev) => ({ ...prev, [id]: { ...prev[id], [campo]: soloEnteroNoNeg(v) } }));
@@ -1412,6 +1454,35 @@ function InventariosAnteriores({ inventarios, config, medByV, pedidos, onEdit, o
           </Card>
           <Card style={{ flex: 1, minWidth: 520, padding: 0, overflow: "hidden", alignSelf: "flex-start" }}>
             {editando && <div style={{ padding: "10px 16px", background: "#EEF0FF", fontSize: 12, color: C.accent, fontWeight: 600 }}>Editando recuentos del {fmtDate(sel)} · {grupo === "ORAL" ? "Orales" : "Intravenosos"} — los descuadres se recalculan solos.</div>}
+            {!editando && filas.length > 0 && (accionesCuad.length === 0 ? (
+              <div style={{ padding: "10px 16px", fontSize: 13, color: C.green, fontWeight: 600, display: "flex", gap: 6, alignItems: "center", borderBottom: `1px solid ${C.border}` }}><CheckCircle2 size={15} /> Este inventario está cuadrado</div>
+            ) : (
+              <div style={{ padding: "10px 16px", borderBottom: `1px solid ${C.border}` }}>
+                <button style={btnGhost} onClick={() => setVerCuadre((v) => !v)}><ClipboardCheck size={15} /> Cómo cuadrar este inventario {verCuadre ? "▾" : "▸"}</button>
+                {verCuadre && (
+                  <div style={{ marginTop: 12 }}>
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>{resumenCuad.total} movimiento{resumenCuad.total === 1 ? "" : "s"} en {resumenCuad.estupefacientes} estupefaciente{resumenCuad.estupefacientes === 1 ? "" : "s"} · {resumenCuad.total - resumenCuad.hechos} pendientes</div>
+                    <div style={{ height: 6, background: C.border, borderRadius: 999, margin: "6px 0 12px", overflow: "hidden" }}>
+                      <div style={{ width: `${resumenCuad.total ? Math.round((resumenCuad.hechos / resumenCuad.total) * 100) : 0}%`, height: "100%", background: C.green }} />
+                    </div>
+                    {ORDEN_TIPO.filter((t) => resumenCuad.porTipo[t].length).map((t) => (
+                      <div key={t} style={{ marginBottom: 10 }}>
+                        <div style={{ fontSize: 12, fontWeight: 700, color: C.sub, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 2 }}>{TITULO_TIPO[t]} ({resumenCuad.porTipo[t].length})</div>
+                        {resumenCuad.porTipo[t].map((a) => {
+                          const f = filas.find((x) => x.codigoV === a.codigoV);
+                          return (
+                            <label key={a.codigoV + a.columna} style={{ display: "flex", gap: 8, alignItems: "center", padding: "4px 0", fontSize: 13, cursor: "pointer" }}>
+                              <input type="checkbox" checked={!!a.hecho} onChange={(e) => f && onToggleCuadre(f, campoCuadre(a.columna), e.target.checked)} />
+                              <span style={{ textDecoration: a.hecho ? "line-through" : "none", color: a.hecho ? C.sub : C.text }}><b>{a.n}</b> · {a.nombre}{a.grande ? " ⚠" : ""}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
             <div style={{ overflowX: "auto" }}>
               <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 860 }}>
                 <thead><tr>
@@ -1427,6 +1498,17 @@ function InventariosAnteriores({ inventarios, config, medByV, pedidos, onEdit, o
                     const nRD = hayRD ? nivelDescuadre(dRD, cat, config) : "none", nDM = hayDM ? nivelDescuadre(dDM, cat, config) : "none";
                     const lvl = nivelPeor(nRD, nDM); // prevalece el color de mayor gravedad
                     const sl = tieneValor(vReal) ? stockLevel(Number(vReal), medByV[r.codigoV]) : null;
+                    const badgeCuadre = (hay, d, nivel, columna) => {
+                      if (!hay) return "—";
+                      const b = <Badge level={nivel}>{d > 0 ? "+" : ""}{d}</Badge>;
+                      if (editando || d === 0 || !onToggleCuadre) return b;
+                      return (
+                        <Popover ariaLabel={`Cómo cuadrar ${r.nombre}`} triggerTitle="Cómo cuadrar este descuadre"
+                          triggerStyle={{ background: "none", border: "none", padding: 0, cursor: "pointer" }} triggerContent={b}>
+                          <ContenidoCuadre fila={r} columna={columna} onToggle={onToggleCuadre} />
+                        </Popover>
+                      );
+                    };
                     return (
                       <tr key={r.id} style={{ background: rowBg[lvl] }}>
                         <td style={{ ...td, fontFamily: "monospace", fontSize: 12 }}>{r.codigoV}</td>
@@ -1442,8 +1524,8 @@ function InventariosAnteriores({ inventarios, config, medByV, pedidos, onEdit, o
                         </>) : (<>
                           <td style={td}>{r.real}</td><td style={td}>{r.d07}</td><td style={td}>{r.maestro}</td>
                         </>)}
-                        <td style={td}>{hayRD ? <Badge level={nRD}>{dRD > 0 ? "+" : ""}{dRD}</Badge> : "—"}</td>
-                        <td style={td}>{hayDM ? <Badge level={nDM}>{dDM > 0 ? "+" : ""}{dDM}</Badge> : "—"}</td>
+                        <td style={td}>{badgeCuadre(hayRD, dRD, nRD, "rd")}</td>
+                        <td style={td}>{badgeCuadre(hayDM, dDM, nDM, "dm")}</td>
                         <td style={td}>{sl ? <Badge level={sl.level}>{sl.txt}</Badge> : "—"}</td>
                         {!editando && <td style={td}>
                           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -4065,6 +4147,15 @@ export default function App() {
     }
     notify(`Inventario actualizado (${n} línea${n === 1 ? "" : "s"})${pendSuffix()}`);
   };
+  // F19 — marca «Hecho» de un cuadre (cuadreHechoRD/cuadreHechoDM) en una fila de
+  // inventario. Envía la fila COMPLETA tal como está (solo cambia el booleano), para no
+  // perder otras claves de `extra`. No toca real/d07/maestro ni los descuadres.
+  const marcarCuadre = async (fila, campo, valor) => {
+    const row = { ...fila, [campo]: valor };
+    setInventarios((p) => p.map((r) => (r.id === fila.id ? row : r)));
+    await enqueue({ action: "update", sheet: "Inventarios", id: fila.id, row });
+  };
+
   // Abrir el formulario de Incidencias con datos prellenados desde un descuadre (#4)
   const crearIncidenciaDesdeDescuadre = (prefill) => { setIncPrefill(prefill); setView("incidencias"); };
   // Completar un inventario incompleto: abre F1 en esa fecha+grupo (desde F2 o Inicio)
@@ -4224,7 +4315,7 @@ export default function App() {
         )}
         {view === "inicio" && <Inicio inventarios={inventarios} incidencias={incidencias} alertas={alertas} resumenAlertas={resumenAlertas} medByV={medByV} config={config} goTo={setView} avisosPrevision={avisosPrevision} hayConsumos={consumos.length > 0} />}
         {view === "inventario" && <InventarioSemanal onSaved={guardarInventario} avisos={avisosRepo} meds={meds} medByV={medByV} config={config} inventarios={inventarios} inicioFecha={invInicio && invInicio.fecha} inicioGrupo={invInicio && invInicio.grupo} onConsumidoInicio={() => setInvInicio(null)} pedidos={pedidos} onIrAPedidos={() => setView("pedidos")} />}
-        {view === "anteriores" && <InventariosAnteriores inventarios={inventarios} config={config} medByV={medByV} pedidos={pedidos} onEdit={guardarEdicionInventario} onCrearIncidencia={crearIncidenciaDesdeDescuadre} onCompletar={completarInventario} />}
+        {view === "anteriores" && <InventariosAnteriores inventarios={inventarios} config={config} medByV={medByV} pedidos={pedidos} onEdit={guardarEdicionInventario} onCrearIncidencia={crearIncidenciaDesdeDescuadre} onCompletar={completarInventario} onToggleCuadre={marcarCuadre} />}
         {view === "prevision" && <Prevision inventarios={inventarios} pedidos={pedidos} consumosGuardados={consumos} onGuardarConsumos={guardarConsumos} />}
         {view === "detector" && <DetectorAlertas onResumen={registrarResumenAlertas} onGuardarCruce={guardarCruce} sheetsConnected={connected} onNombrePaciente={() => notify("⚠️ Posible nombre de paciente detectado y excluido del procesamiento", "crit")} medByV={medByV} />}
         {view === "alertas" && <AlertasView alertas={alertas} onEstado={marcarAlerta} onPedir={pedirDesdeAlerta} />}
