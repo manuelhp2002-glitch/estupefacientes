@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
+import { motion, AnimatePresence, useReducedMotion, animate } from "motion/react";
+import { ResponsiveContainer, ComposedChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceArea, ReferenceLine } from "recharts";
 import * as XLSX from "xlsx";
 import { planSincronizacion } from "./sync/pedidosSheet.js";
 import { clasificarCambiosSync, idPedidoDesdeVale } from "./sync/clasificarSync.js";
@@ -35,14 +37,19 @@ import {
    PALETA / ESTILOS
 --------------------------------------------------------------------------- */
 const C = {
+  // Paleta de siempre (CLAUDE.md §13): índigo oscuro + acento violeta
   indigo: "#1E1B4B",
   indigo2: "#312E81",
   accent: "#6366F1",
+  accentTint: "#EEF0FF",
   bg: "#F5F6FA",
   card: "#FFFFFF",
+  raised: "#EEF0F6",
   border: "#E5E7EB",
   text: "#1F2937",
   sub: "#6B7280",
+  muted: "#8A8F9C",
+  // Código de colores de estado: el de siempre (CLAUDE.md §13), sin tocar
   green: "#16A34A",
   greenBg: "#DCFCE7",
   yellow: "#CA8A04",
@@ -52,13 +59,16 @@ const C = {
   red: "#DC2626",
   redBg: "#FEE2E2",
 };
+const FONT_MONO = "var(--ef-mono)";
 
 const dotPattern = {
   backgroundColor: C.indigo,
-  backgroundImage:
-    "radial-gradient(rgba(255,255,255,0.10) 1px, transparent 1px)",
+  backgroundImage: "radial-gradient(rgba(255,255,255,0.10) 1px, transparent 1px)",
   backgroundSize: "16px 16px",
 };
+// Colores del texto sobre el menú oscuro
+const NAV_TXT = "rgba(255,255,255,0.72)";
+const NAV_LINE = "rgba(255,255,255,0.12)";
 
 /* ---------------------------------------------------------------------------
    CATÁLOGO OFICIAL (Código V) — sección 5 del contexto
@@ -504,48 +514,72 @@ function alertaDescuadre(fila, fecha, etiqueta, valor, nivel) {
 /* ---------------------------------------------------------------------------
    PRIMITIVAS UI
 --------------------------------------------------------------------------- */
+// Estado como píldora tranquila con un punto de color (el color dice el estado)
 function Badge({ level, children }) {
   const map = {
-    none: { bg: "#F3F4F6", fg: C.sub },
-    ok: { bg: C.greenBg, fg: C.green },
-    warn: { bg: C.yellowBg, fg: C.yellow },
-    orange: { bg: C.orangeBg, fg: C.orange },
-    crit: { bg: C.redBg, fg: C.red },
-    info: { bg: "#E0E7FF", fg: C.accent },
+    none: { bg: C.raised, fg: C.sub, dot: "#A1A1AA" },
+    ok: { bg: C.greenBg, fg: C.green, dot: C.green },
+    warn: { bg: C.yellowBg, fg: C.yellow, dot: C.yellow },
+    orange: { bg: C.orangeBg, fg: C.orange, dot: C.orange },
+    crit: { bg: C.redBg, fg: C.red, dot: C.red },
+    info: { bg: C.accentTint, fg: C.accent, dot: C.accent },
   };
   const s = map[level] || map.none;
   return (
-    <span style={{ background: s.bg, color: s.fg, padding: "2px 8px", borderRadius: 999, fontSize: 12, fontWeight: 600, whiteSpace: "nowrap" }}>
+    <span style={{ background: s.bg, color: s.fg, padding: "2px 8px 2px 7px", borderRadius: 6, fontSize: 12, fontWeight: 500, whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: 6, lineHeight: "18px" }}>
+      <span aria-hidden style={{ width: 6, height: 6, borderRadius: 999, background: s.dot, flexShrink: 0 }} />
       {children}
     </span>
   );
 }
 
+// Curva de movimiento única del rediseño (misma que --ef-ease en estilos.css)
+const EASE = [0.22, 1, 0.36, 1];
+const EASE_DRAWER = [0.32, 0.72, 0, 1];
+
 function Drawer({ open, title, onClose, children, footer, wide }) {
-  if (!open) return null;
+  const reduce = useReducedMotion();
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => { if (e.key === "Escape") onClose && onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
   return (
-    <div style={{ position: "fixed", inset: 0, zIndex: 50 }}>
-      <div onClick={onClose} style={{ position: "absolute", inset: 0, background: "rgba(15,15,40,0.45)" }} />
-      <div style={{
-        position: "absolute", top: 0, right: 0, height: "100%", width: wide ? 640 : 460, maxWidth: "94vw",
-        background: "#fff", boxShadow: "-8px 0 30px rgba(0,0,0,0.2)", display: "flex", flexDirection: "column",
-      }}>
-        <div style={{ padding: "18px 22px", borderBottom: `1px solid ${C.border}`, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <h3 style={{ margin: 0, fontSize: 17, color: C.text }}>{title}</h3>
-          <button onClick={onClose} style={iconBtn}><X size={18} /></button>
+    <AnimatePresence>
+      {open && (
+        <div key="drawer" style={{ position: "fixed", inset: 0, zIndex: 50 }}>
+          <motion.div onClick={onClose}
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.18 } }} transition={{ duration: 0.25 }}
+            style={{ position: "absolute", inset: 0, background: "rgba(24,24,27,0.28)", backdropFilter: "blur(2px)" }} />
+          <motion.div role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : undefined}
+            initial={reduce ? { opacity: 0 } : { transform: "translateX(100%)" }}
+            animate={reduce ? { opacity: 1 } : { transform: "translateX(0%)" }}
+            exit={reduce ? { opacity: 0 } : { transform: "translateX(100%)", transition: { duration: 0.22, ease: EASE } }}
+            transition={{ duration: 0.42, ease: EASE_DRAWER }}
+            style={{
+              position: "absolute", top: 8, right: 8, bottom: 8, width: wide ? 660 : 460, maxWidth: "calc(100vw - 16px)",
+              background: C.card, borderRadius: 16, border: `1px solid ${C.border}`, boxShadow: "0 24px 64px rgba(17,17,17,0.16)",
+              display: "flex", flexDirection: "column", overflow: "hidden",
+            }}>
+            <div style={{ padding: "16px 20px", borderBottom: `1px solid ${C.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 600, color: C.text }}>{title}</h3>
+              <button onClick={onClose} aria-label="Cerrar" style={iconBtn}><X size={18} /></button>
+            </div>
+            <div style={{ padding: 20, overflowY: "auto", flex: 1 }}>{children}</div>
+            {footer && <div style={{ padding: "12px 20px", borderTop: `1px solid ${C.border}`, display: "flex", gap: 8, justifyContent: "flex-end", background: C.bg }}>{footer}</div>}
+          </motion.div>
         </div>
-        <div style={{ padding: 22, overflowY: "auto", flex: 1 }}>{children}</div>
-        {footer && <div style={{ padding: "14px 22px", borderTop: `1px solid ${C.border}`, display: "flex", gap: 10, justifyContent: "flex-end" }}>{footer}</div>}
-      </div>
-    </div>
+      )}
+    </AnimatePresence>
   );
 }
 
-const iconBtn = { background: "transparent", border: "none", cursor: "pointer", color: C.sub, padding: 6, borderRadius: 8, display: "inline-flex" };
-const btnPrimary = { background: C.accent, color: "#fff", border: "none", padding: "9px 16px", borderRadius: 10, fontWeight: 600, cursor: "pointer", display: "inline-flex", gap: 8, alignItems: "center", fontSize: 14 };
-const btnGhost = { background: "#fff", color: C.text, border: `1px solid ${C.border}`, padding: "9px 16px", borderRadius: 10, fontWeight: 600, cursor: "pointer", display: "inline-flex", gap: 8, alignItems: "center", fontSize: 14 };
-const inputStyle = { width: "100%", padding: "9px 11px", border: `1px solid ${C.border}`, borderRadius: 9, fontSize: 14, boxSizing: "border-box", color: C.text, background: "#fff" };
-const labelStyle = { fontSize: 13, fontWeight: 600, color: C.sub, display: "block", marginBottom: 6, marginTop: 14 };
+const iconBtn = { background: "transparent", border: "none", cursor: "pointer", color: C.muted, padding: 6, borderRadius: 8, display: "inline-flex" };
+const btnPrimary = { background: C.accent, color: "#fff", border: `1px solid ${C.accent}`, height: 36, padding: "0 14px", borderRadius: 9, fontWeight: 500, cursor: "pointer", display: "inline-flex", gap: 8, alignItems: "center", fontSize: 14, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.14), 0 1px 2px rgba(99,102,241,0.30)" };
+const btnGhost = { background: C.card, color: C.text, border: `1px solid ${C.border}`, height: 36, padding: "0 14px", borderRadius: 9, fontWeight: 500, cursor: "pointer", display: "inline-flex", gap: 8, alignItems: "center", fontSize: 14, boxShadow: "0 1px 2px rgba(17,17,17,0.04)" };
+const inputStyle = { width: "100%", height: 38, padding: "0 12px", border: `1px solid ${C.border}`, borderRadius: 9, fontSize: 14, boxSizing: "border-box", color: C.text, background: C.card };
+const labelStyle = { fontSize: 13, fontWeight: 500, color: C.sub, display: "block", marginBottom: 6, marginTop: 16 };
 // Estilo de campo con borde rojo cuando falta un obligatorio (#19)
 const reqStyle = (missing) => ({ ...inputStyle, borderColor: missing ? C.red : C.border });
 // Aviso de error dentro de un drawer cuando el guardado falla (#18)
@@ -554,66 +588,92 @@ const errBox = { background: C.redBg, color: C.red, borderRadius: 8, padding: "8
 function Field({ label, children }) {
   return (<div><label style={labelStyle}>{label}</label>{children}</div>);
 }
-function Card({ children, style }) {
-  return <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 14, padding: 18, ...style }}>{children}</div>;
+function Card({ children, style, className }) {
+  return <div className={className} style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 14, padding: 20, boxShadow: "0 1px 2px rgba(17,17,17,0.04)", ...style }}>{children}</div>;
+}
+// Cifra que cuenta hasta su valor al aparecer (solo números; el texto se muestra tal cual)
+function Cifra({ value, style }) {
+  const reduce = useReducedMotion();
+  const ref = useRef(null);
+  const num = typeof value === "number" ? value : (/^-?\d+$/.test(String(value)) ? Number(value) : null);
+  useEffect(() => {
+    if (num == null || !ref.current) return undefined;
+    if (reduce) { ref.current.textContent = String(num); return undefined; }
+    const ctrl = animate(0, num, { duration: 0.9, ease: EASE, onUpdate: (v) => { if (ref.current) ref.current.textContent = String(Math.round(v)); } });
+    return () => ctrl.stop();
+  }, [num, reduce]);
+  return <span ref={ref} style={{ fontVariantNumeric: "tabular-nums", ...style }}>{num == null ? value : 0}</span>;
 }
 function StatCard({ icon, label, value, sub, tone }) {
   const tones = { crit: C.red, warn: C.yellow, ok: C.green, info: C.accent };
   return (
     <Card style={{ flex: 1, minWidth: 150 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, color: tones[tone] || C.accent }}>
-        {icon}<span style={{ fontSize: 13, fontWeight: 600, color: C.sub }}>{label}</span>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, color: C.muted }}>
+        {icon}<span style={{ fontSize: 13, fontWeight: 500, color: C.sub }}>{label}</span>
+        {tone && tone !== "info" && <span aria-hidden style={{ marginLeft: "auto", width: 7, height: 7, borderRadius: 999, background: tones[tone] }} />}
       </div>
-      <div style={{ fontSize: 30, fontWeight: 700, color: C.text, marginTop: 8 }}>{value}</div>
-      {sub && <div style={{ fontSize: 12, color: C.sub, marginTop: 2 }}>{sub}</div>}
+      <div style={{ fontSize: 30, fontWeight: 500, color: C.text, marginTop: 10, letterSpacing: "-0.02em" }}><Cifra value={value} /></div>
+      {sub && <div style={{ fontSize: 12, color: C.muted, marginTop: 2 }}>{sub}</div>}
     </Card>
   );
 }
 // Tarjeta de estadística con el valor separado en Orales / Intravenosos
-function SplitStat({ icon, label, oral, iv, tone }) {
+function SplitStat({ icon, label, oral, iv, tone, className }) {
   const tones = { crit: C.red, warn: C.yellow, ok: C.green, info: C.accent };
   const grp = (Icon, txt, v) => (
-    <div>
-      <div style={{ fontSize: 11, color: C.sub, fontWeight: 600, display: "flex", gap: 4, alignItems: "center" }}><Icon size={12} /> {txt}</div>
-      <div style={{ fontSize: 24, fontWeight: 700, color: C.text, marginTop: 2 }}>{v}</div>
+    <div style={{ minWidth: 0 }}>
+      <div style={{ fontSize: 30, fontWeight: 500, color: C.text, letterSpacing: "-0.02em", lineHeight: 1.1 }}><Cifra value={v} /></div>
+      <div style={{ fontSize: 12, color: C.muted, marginTop: 4, display: "flex", gap: 5, alignItems: "center" }}><Icon size={12} /> {txt}</div>
     </div>
   );
   return (
-    <Card style={{ flex: 1, minWidth: 210 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, color: tones[tone] || C.accent }}>
-        {icon}<span style={{ fontSize: 13, fontWeight: 600, color: C.sub }}>{label}</span>
+    <Card className={className} style={{ flex: 1, minWidth: 210, padding: "18px 20px" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, color: C.muted }}>
+        {icon}<span style={{ fontSize: 13, fontWeight: 500, color: C.sub }}>{label}</span>
+        {tone && tone !== "info" && <span aria-hidden title={tone === "ok" ? "Todo en orden" : "Requiere atención"} style={{ marginLeft: "auto", width: 7, height: 7, borderRadius: 999, background: tones[tone], boxShadow: `0 0 0 3px ${tone === "ok" ? C.greenBg : tone === "crit" ? C.redBg : C.yellowBg}` }} />}
       </div>
-      <div style={{ display: "flex", gap: 20, marginTop: 10 }}>
+      <div style={{ display: "flex", gap: 20, marginTop: 14 }}>
         {grp(Pill, "Orales", oral)}
-        <div style={{ borderLeft: `1px solid ${C.border}`, paddingLeft: 20 }}>{grp(Syringe, "Intrav.", iv)}</div>
+        <div style={{ borderLeft: `1px solid ${C.border}`, paddingLeft: 20 }}>{grp(Syringe, "Intravenosos", iv)}</div>
       </div>
     </Card>
   );
 }
 function SectionTitle({ title, desc, right }) {
   return (
-    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginBottom: 18, flexWrap: "wrap", gap: 12 }}>
-      <div>
-        <h2 style={{ margin: 0, fontSize: 22, color: C.text }}>{title}</h2>
-        {desc && <p style={{ margin: "4px 0 0", color: C.sub, fontSize: 14 }}>{desc}</p>}
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginBottom: 24, flexWrap: "wrap", gap: 12 }}>
+      <div style={{ minWidth: 0 }}>
+        <h2 style={{ margin: 0, fontSize: 28, fontWeight: 500, letterSpacing: "-0.02em", color: C.text, lineHeight: 1.15 }}>{title}</h2>
+        {desc && <p style={{ margin: "6px 0 0", color: C.sub, fontSize: 14, maxWidth: 640 }}>{desc}</p>}
       </div>
       {right}
     </div>
   );
 }
-function GroupToggle({ value, onChange }) {
+// Control segmentado con una píldora que se desliza a la opción elegida
+let segIdSeq = 0;
+function Segmentado({ value, onChange, opts }) {
+  const [lid] = useState(() => "seg" + (++segIdSeq));
   return (
-    <div style={{ display: "inline-flex", background: "#EEF0F6", borderRadius: 10, padding: 3 }}>
-      {[["ORAL", "Orales", <Pill size={15} key="p" />], ["IV", "Intravenosos", <Syringe size={15} key="s" />]].map(([v, t, ic]) => (
-        <button key={v} onClick={() => onChange(v)} style={{
-          border: "none", cursor: "pointer", padding: "7px 14px", borderRadius: 8, fontWeight: 600, fontSize: 13,
-          display: "inline-flex", gap: 6, alignItems: "center",
-          background: value === v ? "#fff" : "transparent", color: value === v ? C.text : C.sub,
-          boxShadow: value === v ? "0 1px 3px rgba(0,0,0,0.1)" : "none",
-        }}>{ic}{t}</button>
-      ))}
+    <div role="tablist" style={{ display: "inline-flex", background: C.raised, border: `1px solid ${C.border}`, borderRadius: 10, padding: 3, gap: 2 }}>
+      {opts.map(([v, t, ic]) => {
+        const on = value === v;
+        return (
+          <button key={v} role="tab" aria-selected={on} onClick={() => onChange(v)} style={{
+            position: "relative", border: "none", cursor: "pointer", height: 30, padding: "0 12px", borderRadius: 7, fontWeight: 500, fontSize: 13,
+            display: "inline-flex", gap: 6, alignItems: "center", background: "transparent", color: on ? C.text : C.sub,
+          }}>
+            {on && <motion.span layoutId={lid} transition={{ type: "spring", duration: 0.35, bounce: 0.12 }}
+              style={{ position: "absolute", inset: 0, background: C.card, borderRadius: 7, boxShadow: "0 1px 2px rgba(17,17,17,0.08), 0 0 0 1px rgba(17,17,17,0.04)" }} />}
+            <span style={{ position: "relative", display: "inline-flex", gap: 6, alignItems: "center" }}>{ic}{t}</span>
+          </button>
+        );
+      })}
     </div>
   );
+}
+function GroupToggle({ value, onChange }) {
+  return <Segmentado value={value} onChange={onChange} opts={[["ORAL", "Orales", <Pill size={15} key="p" />], ["IV", "Intravenosos", <Syringe size={15} key="s" />]]} />;
 }
 // Grupo de un movimiento resuelto por catálogo: ORAL, IV o SIN_CLASIFICAR (Código V vacío
 // o no presente en el catálogo). Se usa solo para presentar/filtrar el Detector (F3).
@@ -627,21 +687,10 @@ function grupoDeCodigoV(medByV, codigoV) {
 // Detector. No se toca GroupToggle (lo usan F1 y F2); reutiliza su patrón visual (píldora #EEF0F6).
 function GroupFilter3({ value, onChange }) {
   const opts = [["TODOS", "Todos", null], ["ORAL", "Orales", <Pill size={15} key="p" />], ["IV", "Intravenosos", <Syringe size={15} key="s" />]];
-  return (
-    <div style={{ display: "inline-flex", background: "#EEF0F6", borderRadius: 10, padding: 3 }}>
-      {opts.map(([v, t, ic]) => (
-        <button key={v} onClick={() => onChange(v)} style={{
-          border: "none", cursor: "pointer", padding: "7px 14px", borderRadius: 8, fontWeight: 600, fontSize: 13,
-          display: "inline-flex", gap: 6, alignItems: "center",
-          background: value === v ? "#fff" : "transparent", color: value === v ? C.text : C.sub,
-          boxShadow: value === v ? "0 1px 3px rgba(0,0,0,0.1)" : "none",
-        }}>{ic}{t}</button>
-      ))}
-    </div>
-  );
+  return <Segmentado value={value} onChange={onChange} opts={opts} />;
 }
-const th = { textAlign: "left", padding: "10px 12px", fontSize: 12, fontWeight: 700, color: C.sub, borderBottom: `1px solid ${C.border}`, whiteSpace: "nowrap" };
-const td = { padding: "10px 12px", fontSize: 13, color: C.text, borderBottom: `1px solid ${C.border}` };
+const th = { textAlign: "left", padding: "10px 12px", fontSize: 12, fontWeight: 500, color: C.muted, borderBottom: `1px solid ${C.border}`, whiteSpace: "nowrap", background: C.bg, position: "sticky", top: 0, zIndex: 1 };
+const td = { padding: "11px 12px", fontSize: 13, color: C.text, borderBottom: `1px solid ${C.border}`, fontVariantNumeric: "tabular-nums" };
 const rowBg = { none: "#fff", warn: C.yellowBg, orange: C.orangeBg, crit: C.redBg };
 
 // Ordenación de tablas COMPARTIDA (F4 Pedidos y F3 Detector). sortVal(item, key) devuelve el
@@ -692,7 +741,7 @@ const grupoTxtCorto = (g) => g === "IV" ? "INTRAVENOSOS" : "ORALES";
 =========================================================================== */
 // Fuente de la app. El popover se monta en un portal (fuera del contenedor raíz), así
 // que la declara él mismo para no caer en la fuente por defecto del navegador.
-const FONT_APP = "'Segoe UI', system-ui, sans-serif";
+const FONT_APP = "var(--ef-font)";
 const MESES_CORTOS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 const fmtDiaMes = (v) => { const d = toDate(v); return d ? `${d.getDate()} ${MESES_CORTOS[d.getMonth()]}` : "—"; };
 
@@ -709,7 +758,7 @@ function PopDato({ etq, children, mono }) {
   return (
     <>
       <dt style={{ color: C.sub, margin: 0 }}>{etq}</dt>
-      <dd style={{ margin: 0, color: C.text, fontWeight: 500, minWidth: 0, overflowWrap: "anywhere", ...(mono ? { fontFamily: "ui-monospace, 'Cascadia Mono', Consolas, monospace", fontSize: 11.5, fontWeight: 400 } : {}) }}>{children}</dd>
+      <dd style={{ margin: 0, color: C.text, fontWeight: 500, minWidth: 0, overflowWrap: "anywhere", ...(mono ? { fontFamily: FONT_MONO, fontSize: 11.5, fontWeight: 400 } : {}) }}>{children}</dd>
     </>
   );
 }
@@ -815,7 +864,7 @@ function ContenidoPedidoEnCurso({ nombre, codigoV, fechaRef, lista, resumen, niv
   );
 }
 
-const chipPedidoStyle = (retrasado) => ({ display: "inline-flex", gap: 4, alignItems: "center", fontSize: 11, fontWeight: 600, padding: "2px 8px", borderRadius: 999, cursor: "pointer", border: "none", whiteSpace: "nowrap", background: retrasado ? C.yellowBg : "#E0E7FF", color: retrasado ? C.yellow : C.accent });
+const chipPedidoStyle = (retrasado) => ({ display: "inline-flex", gap: 4, alignItems: "center", fontSize: 11, fontWeight: 600, padding: "2px 8px", borderRadius: 999, cursor: "pointer", border: "none", whiteSpace: "nowrap", background: retrasado ? C.yellowBg : C.accentTint, color: retrasado ? C.yellow : C.accent });
 function textoChipPedido(resumen) {
   if (resumen.retrasado) return `Pedido hace ${resumen.diasMasAntiguo} d`;
   if (resumen.n === 1) return `Pedido ${fmtDate(resumen.masReciente.fechaPedido).slice(0, 5)}`;
@@ -950,7 +999,7 @@ function InventarioSemanal({ onSaved, avisos, meds, medByV, config, inventarios,
       }}>
         <Smartphone size={26} />
         <div style={{ flex: 1 }}>
-          <div style={{ fontSize: 16, fontWeight: 800 }}>Inventario rápido</div>
+          <div style={{ fontSize: 16, fontWeight: 600 }}>Inventario rápido</div>
           <div style={{ fontSize: 12.5, opacity: 0.85 }}>Medicamento a medicamento, pensado para el móvil</div>
         </div>
         <ArrowRight size={20} />
@@ -998,12 +1047,12 @@ function InventarioSemanal({ onSaved, avisos, meds, medByV, config, inventarios,
                 const campoInput = (campo) => {
                   const bloq = estaBloqueado(grupo, r.codigoV, campo);
                   return <input value={r[campo]} readOnly={bloq} onChange={(e) => setTabla(i, campo, e.target.value)}
-                    inputMode="numeric" style={{ ...miniInput, ...(bloq ? { background: "#F3F4F6", color: C.sub, cursor: "not-allowed" } : {}) }} placeholder="—"
+                    inputMode="numeric" style={{ ...miniInput, ...(bloq ? { background: C.raised, color: C.sub, cursor: "not-allowed" } : {}) }} placeholder="—"
                     title={bloq ? "Ya guardado — bloqueado" : undefined} />;
                 };
                 return (
                   <tr key={r.codigoV} style={{ background: filled ? rowBg[lvl] : "#fff" }}>
-                    <td style={{ ...td, fontFamily: "monospace", fontSize: 12 }}>{r.codigoV}</td>
+                    <td style={{ ...td, fontFamily: FONT_MONO, fontSize: 12 }}>{r.codigoV}</td>
                     <td style={{ ...td, minWidth: 220 }}>{r.nombre}</td>
                     <td style={td}>{campoInput("real")}</td>
                     <td style={td}>{campoInput("d07")}</td>
@@ -1038,7 +1087,7 @@ function InventarioSemanal({ onSaved, avisos, meds, medByV, config, inventarios,
 
       {avisos && avisos.length > 0 && (
         <Card style={{ marginTop: 16, borderColor: C.yellow, background: C.yellowBg }}>
-          <div style={{ fontWeight: 700, color: C.text, display: "flex", gap: 8, alignItems: "center" }}><Truck size={17} /> Avisos de reposición del último inventario guardado</div>
+          <div style={{ fontWeight: 600, color: C.text, display: "flex", gap: 8, alignItems: "center" }}><Truck size={17} /> Avisos de reposición del último inventario guardado</div>
           <ul style={{ margin: "10px 0 0", paddingLeft: 20, color: C.text, fontSize: 13 }}>
             {avisos.map((a, i) => {
               const ec = enCursoPorV[a.codigoV] || [];
@@ -1090,14 +1139,14 @@ function InventarioRapido({ rapido, setRapido, list, grupo, setGrupo, config, me
 
   const wrap = { position: "fixed", inset: 0, zIndex: 60, background: C.bg, overflowY: "auto", display: "flex", flexDirection: "column", alignItems: "center", padding: 16, boxSizing: "border-box", height: vh ? `${vh}px` : "100%" };
   const col = { width: "100%", maxWidth: 460, boxSizing: "border-box" };
-  const subCab = { fontSize: 12, fontWeight: 700, color: C.sub, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 6 };
+  const subCab = { fontSize: 12, fontWeight: 600, color: C.sub, marginBottom: 6 };
 
   if (rapido.vista === "config") {
     const nOral = (meds || []).filter((m) => m.grupo === "ORAL").length;
     const nIV = (meds || []).filter((m) => m.grupo === "IV").length;
     const opt = (activo, onClick, titulo, sub) => (
-      <button onClick={onClick} style={{ width: "100%", textAlign: "left", cursor: "pointer", borderRadius: 12, padding: "12px 14px", marginBottom: 8, boxSizing: "border-box", border: `1.5px solid ${activo ? C.accent : C.border}`, background: activo ? "#EEF0FF" : "#fff" }}>
-        <div style={{ fontWeight: 700, color: C.text }}>{titulo}</div>
+      <button onClick={onClick} style={{ width: "100%", textAlign: "left", cursor: "pointer", borderRadius: 12, padding: "12px 14px", marginBottom: 8, boxSizing: "border-box", border: `1.5px solid ${activo ? C.accent : C.border}`, background: activo ? C.accentTint : "#fff" }}>
+        <div style={{ fontWeight: 600, color: C.text }}>{titulo}</div>
         {sub && <div style={{ fontSize: 12.5, color: C.sub, marginTop: 2 }}>{sub}</div>}
       </button>
     );
@@ -1133,7 +1182,7 @@ function InventarioRapido({ rapido, setRapido, list, grupo, setGrupo, config, me
     }).filter(Boolean);
     const tarjeta = (label, valor, tono) => (
       <div style={{ flex: 1, minWidth: 90, background: "#fff", border: `1px solid ${C.border}`, borderRadius: 12, padding: "12px 10px", textAlign: "center", boxSizing: "border-box" }}>
-        <div style={{ fontSize: 24, fontWeight: 800, color: tono }}>{valor}</div>
+        <div style={{ fontSize: 24, fontWeight: 600, color: tono }}>{valor}</div>
         <div style={{ fontSize: 12, color: C.sub }}>{label}</div>
       </div>
     );
@@ -1179,7 +1228,7 @@ function InventarioRapido({ rapido, setRapido, list, grupo, setGrupo, config, me
     <div style={wrap}><div style={col}>
       {confirmSalir ? (
         <div style={{ background: "#fff", border: `1px solid ${C.border}`, borderRadius: 14, padding: 18, boxSizing: "border-box" }}>
-          <div style={{ fontWeight: 800, fontSize: 16, color: C.text, marginBottom: 6 }}>¿Salir ahora?</div>
+          <div style={{ fontWeight: 600, fontSize: 16, color: C.text, marginBottom: 6 }}>¿Salir ahora?</div>
           <p style={{ fontSize: 13.5, color: C.sub, marginTop: 0 }}>Lo que has rellenado ya está en el Inventario Semanal. Puedes continuar luego.</p>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
             <button style={{ ...btnGhost, flex: 1, justifyContent: "center" }} onClick={() => setConfirmSalir(false)}>Seguir contando</button>
@@ -1218,7 +1267,7 @@ function FichaRapida({ med, fase, grupo, indice, total, config, estaBloqueado, s
   const niv = hay ? nivelDescuadre(val, medCat(med.codigoV, grupo), config) : "none";
   const descTxt = !hay ? "Se calcula al rellenar" : (val === 0 ? "Cuadra" : (niv === "crit" ? "Descuadre grave" : "Descuadre leve"));
   const descColor = !hay ? C.sub : (val === 0 ? C.green : niv === "crit" ? C.red : niv === "orange" ? C.orange : C.yellow);
-  const descBg = !hay ? "#F3F4F6" : (val === 0 ? C.greenBg : niv === "crit" ? C.redBg : niv === "orange" ? C.orangeBg : C.yellowBg);
+  const descBg = !hay ? C.raised : (val === 0 ? C.greenBg : niv === "crit" ? C.redBg : niv === "orange" ? C.orangeBg : C.yellowBg);
 
   // Evita el blur del input (y que se cierre el teclado) al tocar un botón (§5.3)
   const noBlur = (e) => { if (document.activeElement && document.activeElement.tagName === "INPUT") e.preventDefault(); };
@@ -1227,20 +1276,20 @@ function FichaRapida({ med, fase, grupo, indice, total, config, estaBloqueado, s
     const bloq = soloLectura || estaBloqueado(med.codigoV, campoKey);
     return (
       <div style={{ flex: 1, minWidth: 0, background: "#fff", border: `1px solid ${C.border}`, borderRadius: 12, padding: "10px 12px", boxSizing: "border-box" }}>
-        <div style={{ fontSize: 12, fontWeight: 700, color: C.text }}>{label} {bloq && <Lock size={11} style={{ verticalAlign: -1 }} />}</div>
+        <div style={{ fontSize: 12, fontWeight: 600, color: C.text }}>{label} {bloq && <Lock size={11} style={{ verticalAlign: -1 }} />}</div>
         <div style={{ fontSize: 11, color: C.sub, marginBottom: 6 }}>{pista}</div>
         <input ref={ref} type="text" inputMode="numeric" pattern="[0-9]*" autoComplete="off" enterKeyHint="next"
           value={soloLectura ? (tieneValor(med[campoKey]) ? med[campoKey] : "—") : med[campoKey]} readOnly={bloq}
           onChange={(e) => { if (!bloq) setCampo(med.codigoV, campoKey, e.target.value); }}
           onKeyDown={(e) => { if (e.key !== "Enter") return; e.preventDefault(); if (!esMaestro && ref === realRef && d07Ref.current) d07Ref.current.focus({ preventScroll: true }); else onSiguiente(); }}
-          style={{ width: "100%", boxSizing: "border-box", padding: "12px 10px", fontSize: 22, textAlign: "center", borderRadius: 10, border: `1px solid ${C.border}`, background: bloq ? "#F3F4F6" : "#fff", color: bloq ? C.sub : C.text }} />
+          style={{ width: "100%", boxSizing: "border-box", padding: "12px 10px", fontSize: 22, textAlign: "center", borderRadius: 10, border: `1px solid ${C.border}`, background: bloq ? C.raised : "#fff", color: bloq ? C.sub : C.text }} />
       </div>
     );
   };
 
   const navBtn = (label, onClick, opt = {}) => (
     <button disabled={opt.disabled} onPointerDown={noBlur} onClick={onClick} style={{
-      flex: 1, justifyContent: "center", padding: "12px 8px", borderRadius: 10, fontWeight: 700, fontSize: 14, cursor: opt.disabled ? "default" : "pointer",
+      flex: 1, justifyContent: "center", padding: "12px 8px", borderRadius: 10, fontWeight: 600, fontSize: 14, cursor: opt.disabled ? "default" : "pointer",
       border: opt.primary ? "none" : `1px solid ${C.border}`, background: opt.primary ? C.accent : "#fff", color: opt.primary ? "#fff" : C.text,
       opacity: opt.disabled ? 0.45 : 1, display: "inline-flex", gap: 6, alignItems: "center",
     }}>{label}</button>
@@ -1250,14 +1299,14 @@ function FichaRapida({ med, fase, grupo, indice, total, config, estaBloqueado, s
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
         <button onPointerDown={noBlur} onClick={onSalir} style={{ ...btnGhost, padding: "7px 12px" }}><X size={15} /> Salir</button>
-        <div style={{ flex: 1, minWidth: 0, textAlign: "center", fontSize: 12, fontWeight: 700, color: C.sub, letterSpacing: 0.3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{grupoTxtCorto(grupo)} · {faseTxt(fase)}</div>
-        <div style={{ fontSize: 13, fontWeight: 800, color: C.text, whiteSpace: "nowrap" }}>{indice + 1}/{total}</div>
+        <div style={{ flex: 1, minWidth: 0, textAlign: "center", fontSize: 12, fontWeight: 600, color: C.sub, letterSpacing: 0.3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{grupoTxtCorto(grupo)} · {faseTxt(fase)}</div>
+        <div style={{ fontSize: 13, fontWeight: 600, color: C.text, whiteSpace: "nowrap" }}>{indice + 1}/{total}</div>
       </div>
       <div style={{ height: 5, background: "#E5E7EB", borderRadius: 999, overflow: "hidden", marginBottom: 14 }}>
         <div style={{ width: `${((indice + 1) / total) * 100}%`, height: "100%", background: C.accent }} />
       </div>
-      <div style={{ fontSize: 21, fontWeight: 800, color: C.text, lineHeight: 1.2 }}>{med.nombre}</div>
-      <div style={{ fontFamily: "monospace", fontSize: 13, color: C.sub, marginTop: 3, marginBottom: 14 }}>{med.codigoV}</div>
+      <div style={{ fontSize: 21, fontWeight: 600, color: C.text, lineHeight: 1.2 }}>{med.nombre}</div>
+      <div style={{ fontFamily: FONT_MONO, fontSize: 13, color: C.sub, marginTop: 3, marginBottom: 14 }}>{med.codigoV}</div>
       <div style={{ display: "flex", gap: 10, marginBottom: 12 }}>
         {esMaestro ? (<>
           {campo(d07Ref, "ATHOS D07", "Valor ya contado", "d07", true)}
@@ -1267,7 +1316,7 @@ function FichaRapida({ med, fase, grupo, indice, total, config, estaBloqueado, s
           {campo(d07Ref, "ATHOS D07", "Pantalla del Athos", "d07")}
         </>)}
       </div>
-      <div style={{ background: descBg, color: descColor, borderRadius: 10, padding: "10px 12px", fontSize: 14, fontWeight: 700, display: "flex", justifyContent: "space-between", marginBottom: 12 }}>
+      <div style={{ background: descBg, color: descColor, borderRadius: 10, padding: "10px 12px", fontSize: 14, fontWeight: 600, display: "flex", justifyContent: "space-between", marginBottom: 12 }}>
         <span>{esMaestro ? "D07−Maestro" : "Real−D07"}: {descTxt}</span>
         <span>{hay ? (val > 0 ? "+" : "") + val : ""}</span>
       </div>
@@ -1314,7 +1363,7 @@ function FichaMedicamento({ open, row, med, pedidos, config, onClose }) {
   const sl = stockLevel(real, med);
 
   const seccion = { marginBottom: 18 };
-  const cab = { fontSize: 12, fontWeight: 700, color: C.sub, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 6 };
+  const cab = { fontSize: 12, fontWeight: 600, color: C.sub, marginBottom: 6 };
   const linea = { fontSize: 14, color: C.text };
   const aclara = { fontSize: 12, color: C.sub, marginTop: 2 };
 
@@ -1322,7 +1371,7 @@ function FichaMedicamento({ open, row, med, pedidos, config, onClose }) {
     <Drawer open={open} title={row.nombre} onClose={onClose}>
       <div style={seccion}>
         <div style={cab}>Identificación</div>
-        <div style={linea}><span style={{ fontFamily: "monospace" }}>{row.codigoV}</span> · {grupoTxt}</div>
+        <div style={linea}><span style={{ fontFamily: FONT_MONO }}>{row.codigoV}</span> · {grupoTxt}</div>
       </div>
       <div style={seccion}>
         <div style={cab}>Umbrales de pedido</div>
@@ -1357,9 +1406,9 @@ function FichaMedicamento({ open, row, med, pedidos, config, onClose }) {
       <div style={seccion}>
         <div style={cab}>Situación en este inventario ({fmtDate(row.fecha)})</div>
         <div style={{ display: "flex", gap: 18, flexWrap: "wrap", marginBottom: 10 }}>
-          <div><div style={aclara}>ATHOS REAL</div><div style={{ ...linea, fontWeight: 700 }}>{real}</div></div>
-          <div><div style={aclara}>D07</div><div style={{ ...linea, fontWeight: 700 }}>{d07}</div></div>
-          <div><div style={aclara}>MAESTRO</div><div style={{ ...linea, fontWeight: 700 }}>{maestro}</div></div>
+          <div><div style={aclara}>ATHOS REAL</div><div style={{ ...linea, fontWeight: 600 }}>{real}</div></div>
+          <div><div style={aclara}>D07</div><div style={{ ...linea, fontWeight: 600 }}>{d07}</div></div>
+          <div><div style={aclara}>MAESTRO</div><div style={{ ...linea, fontWeight: 600 }}>{maestro}</div></div>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
           <span style={{ fontSize: 13, color: C.sub }}>Real−D07:</span><Badge level={nRD}>{dRD > 0 ? "+" : ""}{dRD}</Badge>
@@ -1491,13 +1540,13 @@ function InventariosAnteriores({ inventarios, config, medByV, pedidos, onEdit, o
       ) : (
         <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
           <Card style={{ width: 260, alignSelf: "flex-start" }}>
-            <div style={{ fontWeight: 700, marginBottom: 10, color: C.text }}>Fechas</div>
+            <div style={{ fontWeight: 600, marginBottom: 10, color: C.text }}>Fechas</div>
             {fechas.map((f) => {
               const n = descPorFecha(f);
               return (
                 <button key={f} onClick={() => setSel(f)} style={{
                   width: "100%", textAlign: "left", padding: "10px 12px", borderRadius: 10, marginBottom: 6, cursor: "pointer",
-                  border: `1px solid ${sel === f ? C.accent : C.border}`, background: sel === f ? "#EEF0FF" : "#fff",
+                  border: `1px solid ${sel === f ? C.accent : C.border}`, background: sel === f ? C.accentTint : "#fff",
                   display: "flex", justifyContent: "space-between", alignItems: "center",
                 }}>
                   <span style={{ fontSize: 13, fontWeight: 600, color: C.text }}>{fmtStamp(f)}</span>
@@ -1507,7 +1556,7 @@ function InventariosAnteriores({ inventarios, config, medByV, pedidos, onEdit, o
             })}
           </Card>
           <Card style={{ flex: 1, minWidth: 520, padding: 0, overflow: "hidden", alignSelf: "flex-start" }}>
-            {editando && <div style={{ padding: "10px 16px", background: "#EEF0FF", fontSize: 12, color: C.accent, fontWeight: 600 }}>Editando recuentos del {fmtDate(sel)} · {grupo === "ORAL" ? "Orales" : "Intravenosos"} — los descuadres se recalculan solos.</div>}
+            {editando && <div style={{ padding: "10px 16px", background: C.accentTint, fontSize: 12, color: C.accent, fontWeight: 600 }}>Editando recuentos del {fmtDate(sel)} · {grupo === "ORAL" ? "Orales" : "Intravenosos"} — los descuadres se recalculan solos.</div>}
             {!editando && filas.length > 0 && (accionesCuad.length === 0 ? (
               <div style={{ padding: "10px 16px", fontSize: 13, color: C.green, fontWeight: 600, display: "flex", gap: 6, alignItems: "center", borderBottom: `1px solid ${C.border}` }}><CheckCircle2 size={15} /> Este inventario está cuadrado</div>
             ) : (
@@ -1515,13 +1564,13 @@ function InventariosAnteriores({ inventarios, config, medByV, pedidos, onEdit, o
                 <button style={btnGhost} onClick={() => setVerCuadre((v) => !v)}><ClipboardCheck size={15} /> Cómo cuadrar este inventario {verCuadre ? "▾" : "▸"}</button>
                 {verCuadre && (
                   <div style={{ marginTop: 12 }}>
-                    <div style={{ fontSize: 13, fontWeight: 700 }}>{resumenCuad.total} movimiento{resumenCuad.total === 1 ? "" : "s"} en {resumenCuad.estupefacientes} estupefaciente{resumenCuad.estupefacientes === 1 ? "" : "s"} · {resumenCuad.total - resumenCuad.hechos} pendientes</div>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>{resumenCuad.total} movimiento{resumenCuad.total === 1 ? "" : "s"} en {resumenCuad.estupefacientes} estupefaciente{resumenCuad.estupefacientes === 1 ? "" : "s"} · {resumenCuad.total - resumenCuad.hechos} pendientes</div>
                     <div style={{ height: 6, background: C.border, borderRadius: 999, margin: "6px 0 12px", overflow: "hidden" }}>
                       <div style={{ width: `${resumenCuad.total ? Math.round((resumenCuad.hechos / resumenCuad.total) * 100) : 0}%`, height: "100%", background: C.green }} />
                     </div>
                     {ORDEN_TIPO.filter((t) => resumenCuad.porTipo[t].length).map((t) => (
                       <div key={t} style={{ marginBottom: 10 }}>
-                        <div style={{ fontSize: 12, fontWeight: 700, color: C.sub, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 2 }}>{TITULO_TIPO[t]} ({resumenCuad.porTipo[t].length})</div>
+                        <div style={{ fontSize: 12, fontWeight: 600, color: C.sub, marginBottom: 2 }}>{TITULO_TIPO[t]} ({resumenCuad.porTipo[t].length})</div>
                         {resumenCuad.porTipo[t].map((a) => {
                           const f = filas.find((x) => x.codigoV === a.codigoV);
                           return (
@@ -1565,7 +1614,7 @@ function InventariosAnteriores({ inventarios, config, medByV, pedidos, onEdit, o
                     };
                     return (
                       <tr key={r.id} style={{ background: rowBg[lvl] }}>
-                        <td style={{ ...td, fontFamily: "monospace", fontSize: 12 }}>{r.codigoV}</td>
+                        <td style={{ ...td, fontFamily: FONT_MONO, fontSize: 12 }}>{r.codigoV}</td>
                         <td style={{ ...td, minWidth: 200 }}>
                           <button type="button" onClick={() => setFicha(r)} title="Ver ficha del medicamento" style={nombreBtn}
                             onMouseEnter={(e) => (e.currentTarget.style.textDecoration = "underline")}
@@ -1930,10 +1979,10 @@ function DetectorAlertas({ onResumen, onGuardarCruce, sheetsConnected, onNombreP
           <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
             {[["Libro de Estupefacientes", libro, setLibro], ["Histórico del SADE", historico, setHistorico]].map(([tit, val, set]) => (
               <div key={tit} onDragOver={(e) => e.preventDefault()} onDrop={onDrop(set)} style={{
-                flex: 1, minWidth: 260, border: `2px dashed ${val ? C.accent : C.border}`, borderRadius: 14, padding: 26, textAlign: "center", background: val ? "#EEF0FF" : "#FAFBFF",
+                flex: 1, minWidth: 260, border: `2px dashed ${val ? C.accent : C.border}`, borderRadius: 14, padding: 26, textAlign: "center", background: val ? C.accentTint : "#FAFBFF",
               }}>
                 <FileSpreadsheet size={30} color={val ? C.accent : C.sub} />
-                <div style={{ fontWeight: 700, marginTop: 8, color: C.text }}>{tit}</div>
+                <div style={{ fontWeight: 600, marginTop: 8, color: C.text }}>{tit}</div>
                 {val ? <div style={{ color: C.accent, fontSize: 13, marginTop: 6 }}>{val.name}</div>
                   : <div style={{ color: C.sub, fontSize: 13, marginTop: 6 }}>Arrastra el .xlsx aquí o selecciónalo</div>}
                 <label style={{ ...btnGhost, marginTop: 12, cursor: "pointer", display: "inline-flex" }}>
@@ -1960,7 +2009,7 @@ function DetectorAlertas({ onResumen, onGuardarCruce, sheetsConnected, onNombreP
           {diag && (
             <Card style={{ marginBottom: 14, background: "#F8F9FF" }}>
               <div style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "center", fontSize: 13, color: C.text }}>
-                <span style={{ fontWeight: 700 }}>Diagnóstico del cruce:</span>
+                <span style={{ fontWeight: 600 }}>Diagnóstico del cruce:</span>
                 <span>Libro <b>{diag.libro}</b> filas{diag.hojaL ? ` · hoja "${diag.hojaL}"` : ""}</span>
                 <span>Histórico <b>{diag.historico}</b> filas{diag.hojaH ? ` · hoja "${diag.hojaH}"` : ""}</span>
                 <span>Cruzadas <b>{diag.cruzadas}</b></span>
@@ -2013,7 +2062,7 @@ function DetectorAlertas({ onResumen, onGuardarCruce, sheetsConnected, onNombreP
                           {r.grupo === "SIN_CLASIFICAR" && <Badge level="warn">Sin clasificar</Badge>}
                         </div>
                       </td>
-                      <td style={{ ...td, fontFamily: "monospace", fontSize: 12 }}>{r.codigoV || "—"}</td>
+                      <td style={{ ...td, fontFamily: FONT_MONO, fontSize: 12 }}>{r.codigoV || "—"}</td>
                       <td style={{ ...td, whiteSpace: "nowrap" }}>{r.fechaTxt || (r.day ? fmtDate(r.day) : "—")}</td>
                       <td style={td}>{r.tipo || "—"}</td>
                       <td style={td}>{r.medico || "—"}</td>
@@ -2028,7 +2077,7 @@ function DetectorAlertas({ onResumen, onGuardarCruce, sheetsConnected, onNombreP
             </div>
           </Card>
           <Card style={{ marginTop: 14 }}>
-            <div style={{ fontWeight: 700, marginBottom: 8, color: C.text }}>Leyenda de códigos detectados</div>
+            <div style={{ fontWeight: 600, marginBottom: 8, color: C.text }}>Leyenda de códigos detectados</div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               {[...new Set(resultado.flatMap((r) => r.flags))].sort().map((f) => (
                 <span key={f} style={{ fontSize: 12, color: C.text }}><Badge level={ERROR_CATALOG[f].nivel}>{f}</Badge> {ERROR_CATALOG[f].nombre}</span>
@@ -2055,6 +2104,54 @@ function estadoPedido(p) {
     return "Recibido";
   }
   return "Pendiente";
+}
+// Flujo de pedidos: cuántos hay en cada estado, como una barra apilada que crece al entrar.
+// Solo lectura: usa estadoPedido tal cual. onFiltro (opcional) permite filtrar por estado.
+const ORDEN_FLUJO = [
+  ["Pendiente", C.accent, "En camino"],
+  ["Recibido", C.green, "Recepción correcta"],
+  ["Incidencia", C.yellow, "Recibido con incidencia"],
+  ["No servido", C.red, "El proveedor no lo sirve"],
+  ["Anulado", "#A1A1AA", "Vale anulado"],
+];
+function FlujoPedidos({ pedidos, dias, filtro, onFiltro }) {
+  const reduce = useReducedMotion();
+  const lista = useMemo(() => {
+    if (!dias) return pedidos || [];
+    const corte = Date.now() - dias * 86400000;
+    return (pedidos || []).filter((p) => { const d = toDate(p.fechaPedido); return !d || d.getTime() >= corte; });
+  }, [pedidos, dias]);
+  const cuenta = {}; for (const p of lista) { const e = estadoPedido(p); cuenta[e] = (cuenta[e] || 0) + 1; }
+  const total = lista.length;
+  if (!total) return <div style={{ fontSize: 13, color: C.muted }}>No hay pedidos en este periodo.</div>;
+  return (
+    <div>
+      <div style={{ display: "flex", height: 10, borderRadius: 6, overflow: "hidden", background: C.raised, gap: 2 }}>
+        {ORDEN_FLUJO.filter(([e]) => cuenta[e]).map(([e, col], i) => (
+          <motion.div key={e} title={`${e}: ${cuenta[e]}`}
+            initial={reduce ? { opacity: 0 } : { flexGrow: 0.0001, opacity: 0 }} animate={{ flexGrow: cuenta[e], opacity: filtro && filtro !== e ? 0.25 : 1 }}
+            transition={{ duration: 0.7, delay: reduce ? 0 : 0.08 * i, ease: EASE }}
+            style={{ flexBasis: 0, background: col, minWidth: 4 }} />
+        ))}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 8, marginTop: 14 }}>
+        {ORDEN_FLUJO.map(([e, col, desc]) => {
+          const n = cuenta[e] || 0; const on = filtro === e;
+          const Tag = onFiltro ? "button" : "div";
+          return (
+            <Tag key={e} onClick={onFiltro ? () => onFiltro(on ? null : e) : undefined} className={onFiltro ? "ef-lift" : undefined}
+              style={{ textAlign: "left", border: `1px solid ${on ? col : C.border}`, background: on ? C.raised : C.card, borderRadius: 10, padding: "10px 12px", cursor: onFiltro ? "pointer" : "default", opacity: n ? 1 : 0.55, boxShadow: on ? `inset 0 0 0 1px ${col}` : "none" }}>
+              <div style={{ display: "flex", gap: 7, alignItems: "center", fontSize: 12, color: C.sub }}>
+                <span aria-hidden style={{ width: 7, height: 7, borderRadius: 999, background: col }} />{e}
+              </div>
+              <div style={{ fontSize: 24, fontWeight: 500, color: C.text, marginTop: 4, letterSpacing: "-0.02em" }}><Cifra value={n} /></div>
+              <div style={{ fontSize: 11.5, color: C.muted, marginTop: 1 }}>{desc}{total ? ` · ${Math.round((n / total) * 100)}%` : ""}</div>
+            </Tag>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 const estadoBadge = { Pendiente: "info", Recibido: "ok", Incidencia: "warn", "No servido": "crit", Anulado: "none" };
 // Estado que se GUARDA en la BD (Supabase solo admite Pendiente/Recibido/Incidencia/No servido)
@@ -2113,7 +2210,7 @@ function siguienteContadorAlbaran() {
 // Nº de vale con los últimos 3 dígitos destacados en acento (o gris si está marcado).
 function valeDestacado(vale, dimmed) {
   const s = String(vale == null ? "" : vale);
-  const acc = { color: dimmed ? C.sub : C.accent, fontWeight: 800 };
+  const acc = { color: dimmed ? C.sub : C.accent, fontWeight: 600 };
   if (s.length <= 3) return <span style={acc}>{s}</span>;
   return <>{s.slice(0, -3)}<span style={acc}>{s.slice(-3)}</span></>;
 }
@@ -2134,10 +2231,10 @@ function AlbaranTabla({ filas, albaran, provsSel, checks, setChecks }) {
   return (
     <div>
       <div style={{ border: `1px solid ${C.border}`, borderRadius: 12, overflow: "hidden" }}>
-        <div style={{ background: "#F3F4F6", padding: "12px 14px", display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+        <div style={{ background: C.raised, padding: "12px 14px", display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
           <div>
-            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.6, color: C.sub }}>ALBARÁN DE RECEPCIÓN</div>
-            <div style={{ fontFamily: "monospace", fontSize: 15, fontWeight: 700, color: C.text, marginTop: 2 }}>{albaran ? albaran.numero : ""}</div>
+            <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: 0.6, color: C.sub }}>ALBARÁN DE RECEPCIÓN</div>
+            <div style={{ fontFamily: FONT_MONO, fontSize: 15, fontWeight: 600, color: C.text, marginTop: 2 }}>{albaran ? albaran.numero : ""}</div>
           </div>
           <div style={{ textAlign: "right", fontSize: 12, color: C.sub }}>
             <div>Generado {albaran ? fmtDateTime(albaran.generado) : ""}</div>
@@ -2158,9 +2255,9 @@ function AlbaranTabla({ filas, albaran, provsSel, checks, setChecks }) {
                 return (
                   <tr key={p.id} style={{ background: on ? C.greenBg : "#fff" }}>
                     <td style={{ ...td, whiteSpace: "nowrap", color: txt }}>{fmtDate(p.fechaPedido)}</td>
-                    <td style={{ ...td, fontFamily: "monospace", color: txt }}>{valeDestacado(p.vale, on)}</td>
-                    <td style={{ ...td, minWidth: 200, color: txt }}>{cv && <span style={{ fontFamily: "monospace", fontSize: 12 }}>{cv} · </span>}{nombreSinCodigoV(p.estupefaciente)}</td>
-                    <td style={{ ...td, textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: txt }}>{p.udsPedidas}</td>
+                    <td style={{ ...td, fontFamily: FONT_MONO, color: txt }}>{valeDestacado(p.vale, on)}</td>
+                    <td style={{ ...td, minWidth: 200, color: txt }}>{cv && <span style={{ fontFamily: FONT_MONO, fontSize: 12 }}>{cv} · </span>}{nombreSinCodigoV(p.estupefaciente)}</td>
+                    <td style={{ ...td, textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums", color: txt }}>{p.udsPedidas}</td>
                     <td style={{ ...td, textAlign: "center" }}><input type="checkbox" checked={on} onChange={() => toggleCheck(p.id)} /></td>
                   </tr>
                 );
@@ -2176,8 +2273,8 @@ function AlbaranTabla({ filas, albaran, provsSel, checks, setChecks }) {
             </div>
           </div>
           <div style={{ textAlign: "right" }}>
-            <div style={{ fontSize: 11, color: C.sub, fontWeight: 700 }}>TOTAL</div>
-            <div style={{ fontSize: 18, fontWeight: 800, color: C.text }}>{Number(totalUds).toLocaleString("es-ES")} uds en total</div>
+            <div style={{ fontSize: 11, color: C.sub, fontWeight: 600 }}>TOTAL</div>
+            <div style={{ fontSize: 18, fontWeight: 600, color: C.text }}>{Number(totalUds).toLocaleString("es-ES")} uds en total</div>
           </div>
         </div>
       </div>
@@ -2230,7 +2327,7 @@ function AlbaranDrawer({ open, pedidos, onClose }) {
 
   if (!open) return null;
 
-  const subCab = { fontSize: 12, fontWeight: 700, color: C.sub, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 6 };
+  const subCab = { fontSize: 12, fontWeight: 600, color: C.sub, marginBottom: 6 };
   const linkBtn = { background: "none", border: "none", padding: 0, color: C.accent, cursor: "pointer", fontSize: 12.5, fontWeight: 600, textDecoration: "underline" };
 
   const footer = paso === 1 ? (
@@ -2247,7 +2344,7 @@ function AlbaranDrawer({ open, pedidos, onClose }) {
 
   return (
     <Drawer open={open} wide title="Generar albarán" onClose={onClose} footer={footer}>
-      <div style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, fontWeight: 700, marginBottom: 16 }}>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, fontWeight: 600, marginBottom: 16 }}>
         <span style={{ color: paso === 1 ? C.accent : C.sub }}>1 · Elegir pedidos</span>
         <ChevronRight size={14} color={C.sub} />
         <span style={{ color: paso === 2 ? C.accent : C.sub }}>2 · Albarán</span>
@@ -2283,16 +2380,16 @@ function AlbaranDrawer({ open, pedidos, onClose }) {
                   return (
                     <button key={p.id} type="button" onClick={() => toggle(p.id)} style={{
                       width: "100%", textAlign: "left", display: "flex", alignItems: "center", gap: 10, cursor: "pointer",
-                      border: `1px solid ${on ? C.accent : C.border}`, background: on ? "#EEF0FF" : "#fff",
+                      border: `1px solid ${on ? C.accent : C.border}`, background: on ? C.accentTint : "#fff",
                       borderRadius: 10, padding: "9px 12px", marginBottom: 6,
                     }}>
                       <input type="checkbox" readOnly checked={on} style={{ pointerEvents: "none" }} />
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontFamily: "monospace", fontSize: 14, fontWeight: 700, color: C.text }}>Vale {valeDestacado(p.vale)}</div>
+                        <div style={{ fontFamily: FONT_MONO, fontSize: 14, fontWeight: 600, color: C.text }}>Vale {valeDestacado(p.vale)}</div>
                         <div style={{ fontSize: 12, color: C.sub, marginTop: 2 }}>{nombreSinCodigoV(p.estupefaciente)} · pedido {fmtDate(p.fechaPedido)}</div>
                       </div>
                       <div style={{ textAlign: "right" }}>
-                        <div style={{ fontSize: 18, fontWeight: 800, color: C.text }}>{p.udsPedidas}</div>
+                        <div style={{ fontSize: 18, fontWeight: 600, color: C.text }}>{p.udsPedidas}</div>
                         <div style={{ fontSize: 11, color: C.sub }}>uds</div>
                       </div>
                     </button>
@@ -2318,7 +2415,7 @@ function ContenidoRevisarSheet({ item, onAplicar, onMantener }) {
   const run = async (fn) => { if (enviando) return; setEnviando(true); try { await fn(item); } finally { setEnviando(false); } };
   return (
     <div>
-      <PopHeader titulo={<>Vale <span style={{ fontFamily: "ui-monospace, 'Cascadia Mono', Consolas, monospace", fontSize: 13, fontWeight: 500 }}>{item.vale}</span></>} sub="El Sheet trae datos distintos. No se ha cambiado nada" />
+      <PopHeader titulo={<>Vale <span style={{ fontFamily: FONT_MONO, fontSize: 13, fontWeight: 500 }}>{item.vale}</span></>} sub="El Sheet trae datos distintos. No se ha cambiado nada" />
       <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
         <thead><tr>
           <th style={{ textAlign: "left", padding: "0 8px 6px 0", color: C.sub, fontWeight: 500 }}>Campo</th>
@@ -2507,6 +2604,9 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
     return String(p[key] || "").toLowerCase();
   };
   const { sorted: pedidosOrdenados, sort, toggle: toggleSort } = useSortableTable(pedidos, sortVal, { key: "vale", dir: "desc" });
+  // Filtro de vista por estado (solo presentación: no cambia ningún dato)
+  const [filtroEst, setFiltroEst] = useState(null);
+  const pedidosVista = filtroEst ? pedidosOrdenados.filter((p) => estadoPedido(p) === filtroEst) : pedidosOrdenados;
 
   return (
     <div>
@@ -2530,24 +2630,37 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
           <AlertTriangle size={16} /> {nFilasRevisar} fila{nFilasRevisar === 1 ? "" : "s"} del Sheet por revisar
         </button>
       )}
-      <Card style={{ padding: 0, overflow: "hidden" }}>
-        <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 900 }}>
+      <Card className="ef-in ef-in-1" style={{ marginBottom: 16 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "baseline", flexWrap: "wrap", marginBottom: 12 }}>
+          <div style={{ fontSize: 13, color: C.muted }}>Flujo de pedidos · {pedidos.length} en total{filtroEst ? " · pulsa otra vez para quitar el filtro" : " · pulsa un estado para filtrar la tabla"}</div>
+          {filtroEst && <button style={microBtn} onClick={() => setFiltroEst(null)}><X size={12} /> Quitar filtro «{filtroEst}»</button>}
+        </div>
+        <FlujoPedidos pedidos={pedidos} filtro={filtroEst} onFiltro={setFiltroEst} />
+      </Card>
+      <Card className="ef-in ef-in-2" style={{ padding: 0, overflow: "hidden" }}>
+        <div style={{ overflowX: "auto", maxHeight: "70vh" }}>
+          <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0, minWidth: 900 }}>
             <thead><tr>
               <SortableTh label="Vale" k="vale" sort={sort} onSort={toggleSort} /><SortableTh label="CN" k="cn" sort={sort} onSort={toggleSort} /><SortableTh label="Estupefaciente" k="estupefaciente" sort={sort} onSort={toggleSort} /><SortableTh label="Proveedor" k="proveedor" sort={sort} onSort={toggleSort} /><SortableTh label="F. pedido" k="fechaPedido" sort={sort} onSort={toggleSort} /><SortableTh label="Pedidas" k="udsPedidas" sort={sort} onSort={toggleSort} /><SortableTh label="Recibidas" k="udsRecibidas" sort={sort} onSort={toggleSort} /><SortableTh label="Estado" k="estado" sort={sort} onSort={toggleSort} /><th style={th}>Acción</th>
             </tr></thead>
             <tbody>
               {pedidos.length === 0 && <tr><td colSpan={9} style={{ ...td, textAlign: "center", color: C.sub, padding: 26 }}>Sin pedidos registrados.</td></tr>}
-              {pedidosOrdenados.map((p) => {
+              {pedidos.length > 0 && pedidosVista.length === 0 && <tr><td colSpan={9} style={{ ...td, textAlign: "center", color: C.sub, padding: 26 }}>Ningún pedido en «{filtroEst}».</td></tr>}
+              {pedidosVista.map((p) => {
                 const est = estadoPedido(p);
                 return (
-                  <tr key={p.id} style={tocados.includes(p.id) ? { background: C.yellowBg, transition: "background 1.5s" } : undefined}>
+                  <motion.tr key={p.id} className="ef-row" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.25, ease: EASE }}
+                    style={tocados.includes(p.id) ? { background: C.yellowBg, transition: "background 1.5s" } : undefined}>
                     <td style={td}>{p.vale}</td><td style={td}>{p.cn}</td><td style={{ ...td, minWidth: 200 }}>{p.estupefaciente || (p.estupefacienteSheet ? <span style={{ color: C.sub }} title="Texto del Sheet: sin CN válido no se sabe el Código V">{p.estupefacienteSheet}</span> : "—")}</td>
                     <td style={td}>{p.proveedor}</td><td style={td}>{fmtDate(p.fechaPedido)}</td><td style={td}>{p.udsPedidas}</td>
                     <td style={td}>{p.udsRecibidas ?? "—"}</td>
                     <td style={td}>
                       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                        <Badge level={estadoBadge[est]}>{est}</Badge>
+                        <AnimatePresence mode="popLayout" initial={false}>
+                          <motion.span key={est} initial={{ opacity: 0, transform: "translateY(6px)" }} animate={{ opacity: 1, transform: "translateY(0px)" }} exit={{ opacity: 0, transform: "translateY(-6px)" }} transition={{ duration: 0.25, ease: EASE }} style={{ display: "inline-flex" }}>
+                            <Badge level={estadoBadge[est]}>{est}</Badge>
+                          </motion.span>
+                        </AnimatePresence>
                         {avisoFaltan(p) && (
                           <span title={avisoFaltan(p).largo} style={{ display: "inline-flex", gap: 4, alignItems: "center", fontSize: 11, fontWeight: 600, padding: "2px 8px", borderRadius: 999, whiteSpace: "nowrap", background: C.yellowBg, color: C.yellow }}>
                             <AlertTriangle size={12} /> {avisoFaltan(p).corto}
@@ -2575,7 +2688,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
                         <button style={microBtn} onClick={() => abrirEditar(p)} title="Editar los datos del pedido"><Pencil size={13} /> Editar</button>
                       </div>
                     </td>
-                  </tr>
+                  </motion.tr>
                 );
               })}
             </tbody>
@@ -2609,7 +2722,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
               <div style={{ fontSize: 12, color: "#854d0e", marginBottom: 6 }}>⚠ Este medicamento tiene varios CN (según proveedor). Revisa que sea el correcto o elige uno:</div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 {cnsForV.map((e) => (
-                  <button key={e.cn} type="button" onClick={() => elegirCn(e)} style={{ ...microBtn, ...(String(f.cn) === String(e.cn) ? { borderColor: C.accent, background: "#EEF0FF" } : {}) }}>{e.cn} · {e.proveedor || "—"}</button>
+                  <button key={e.cn} type="button" onClick={() => elegirCn(e)} style={{ ...microBtn, ...(String(f.cn) === String(e.cn) ? { borderColor: C.accent, background: C.accentTint } : {}) }}>{e.cn} · {e.proveedor || "—"}</button>
                 ))}
               </div>
             </div>
@@ -2632,7 +2745,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
         footer={<><button style={btnGhost} onClick={cerrarRecep}>Cancelar</button><button style={{ ...btnPrimary, opacity: validRecep && !saving ? 1 : 0.5 }} disabled={!validRecep || saving} onClick={recepcionar}><Save size={15} /> {saving ? "Guardando…" : "Guardar recepción"}</button></>}>
         {openRecep && <>
           {err && <div style={errBox}>{err}</div>}
-          <div style={{ background: "#F3F4F6", borderRadius: 10, padding: 12, fontSize: 13, color: C.text }}>
+          <div style={{ background: C.raised, borderRadius: 10, padding: 12, fontSize: 13, color: C.text }}>
             <b>{openRecep.estupefaciente}</b><br />Vale {openRecep.vale} · {openRecep.udsPedidas} uds pedidas · {openRecep.proveedor}
           </div>
           <label style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 16, fontWeight: 600, color: C.text }}>
@@ -2670,7 +2783,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
           {soloRev && plan.rev.length === 0 && <div style={{ fontSize: 13, color: C.green, fontWeight: 600, margin: "12px 0" }}>Ya no hay filas del Sheet por revisar.</div>}
 
           {plan.rev.length > 0 && <Card style={{ background: C.yellowBg, borderColor: C.yellow, marginBottom: 12 }}>
-            <div style={{ fontWeight: 700, color: "#854d0e", marginBottom: 8 }}>Para revisar ({plan.rev.length})</div>
+            <div style={{ fontWeight: 600, color: "#854d0e", marginBottom: 8 }}>Para revisar ({plan.rev.length})</div>
             {plan.rev.map((x, i) => (
               <div key={i} style={{ borderTop: i ? `1px solid ${C.yellow}` : "none", padding: "8px 0", fontSize: 13, color: C.text }}>
                 <b>Vale {x.vale || "(vacío)"}</b> — {x.problemas.join("; ")}
@@ -2683,7 +2796,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
           </Card>}
 
           {!soloRev && plan.upd.length > 0 && <Card style={{ marginBottom: 12 }}>
-            <div style={{ fontWeight: 700, marginBottom: 8 }}>Actualizar ({plan.upd.length})</div>
+            <div style={{ fontWeight: 600, marginBottom: 8 }}>Actualizar ({plan.upd.length})</div>
             {plan.upd.map((u, i) => (
               <div key={i} style={{ borderTop: i ? `1px solid ${C.border}` : "none", padding: "8px 0", fontSize: 13 }}>
                 <b>Vale {u.vale}</b>
@@ -2696,7 +2809,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
           </Card>}
 
           {!soloRev && plan.add.length > 0 && <Card>
-            <div style={{ fontWeight: 700, marginBottom: 8 }}>Añadir ({plan.add.length})</div>
+            <div style={{ fontWeight: 600, marginBottom: 8 }}>Añadir ({plan.add.length})</div>
             {plan.add.map((a, i) => (
               <div key={i} style={{ borderTop: i ? `1px solid ${C.border}` : "none", padding: "8px 0", fontSize: 13, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                 <b>Vale …{String(a.vale).slice(-3)}</b> <span style={{ color: C.sub }}>{a.estupefaciente || a.estupefacienteSheet || "(sin medicamento)"}</span>
@@ -2714,7 +2827,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
     </div>
   );
 }
-const microBtn = { fontSize: 12, padding: "6px 10px", borderRadius: 8, border: `1px solid ${C.border}`, background: "#fff", cursor: "pointer", display: "inline-flex", gap: 5, alignItems: "center", color: C.text, fontWeight: 600 };
+const microBtn = { fontSize: 12, height: 28, padding: "0 10px", borderRadius: 7, border: `1px solid ${C.border}`, background: C.card, cursor: "pointer", display: "inline-flex", gap: 5, alignItems: "center", color: C.text, fontWeight: 500 };
 
 /* ===========================================================================
    5) REGISTRO DE MEDICAMENTOS CADUCADOS
@@ -2803,7 +2916,7 @@ function Caducados({ caducados, onCreate, meds, cnMap, declaraciones, onNuevaDec
         <button style={btnGhost} onClick={() => { setPdfErr(""); setTituloPdf(nombreDe(verId)); setOpenPdf(true); }}><FileSpreadsheet size={15} /> Informe PDF</button>
       </Card>
 
-      {!esActual && <div style={{ background: "#F3F4F6", border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 14px", marginBottom: 14, fontSize: 13, color: C.sub }}>Estás viendo una declaración <b>cerrada</b> (solo lectura). Para registrar caducados, cambia a la declaración actual.</div>}
+      {!esActual && <div style={{ background: C.raised, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 14px", marginBottom: 14, fontSize: 13, color: C.sub }}>Estás viendo una declaración <b>cerrada</b> (solo lectura). Para registrar caducados, cambia a la declaración actual.</div>}
 
       <Card style={{ marginBottom: 14, display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
         <div style={{ flex: 1, minWidth: 220 }}><label style={labelStyle}><Search size={13} style={{ verticalAlign: "middle" }} /> Buscar por nombre o CN</label><input style={inputStyle} value={q} onChange={(e) => setQ(e.target.value)} /></div>
@@ -2900,12 +3013,12 @@ function Incidencias({ incidencias, onCreate, onUpdate, prefill, clearPrefill, m
         if (!items.length) return null;
         return (
           <div key={g} style={{ marginBottom: 18 }}>
-            <div style={{ fontWeight: 700, color: C.sub, fontSize: 13, marginBottom: 8, textTransform: "uppercase", letterSpacing: 0.5 }}>{g} ({items.length})</div>
+            <div style={{ fontWeight: 600, color: C.sub, fontSize: 13, marginBottom: 8 }}>{g} <span style={{ fontFamily: FONT_MONO, color: C.muted, fontWeight: 400 }}>{items.length}</span></div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(250px,1fr))", gap: 12 }}>
               {items.map((i) => (
                 <Card key={i.id} style={{ cursor: "pointer" }} >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-                    <div style={{ fontWeight: 700, color: C.text, fontSize: 14 }}>{i.tipo === "Otro" ? (i.tipoOtro || "Otro") : (i.tipo || "Incidencia")}</div>
+                    <div style={{ fontWeight: 600, color: C.text, fontSize: 14 }}>{i.tipo === "Otro" ? (i.tipoOtro || "Otro") : (i.tipo || "Incidencia")}</div>
                     <Badge level={i.estado === "Resuelta" ? "ok" : i.estado === "En revisión" ? "info" : "warn"}>{i.estado}</Badge>
                   </div>
                   <div style={{ fontSize: 13, color: C.sub, marginTop: 6 }}>{i.medicamento}</div>
@@ -2954,7 +3067,169 @@ function Incidencias({ incidencias, onCreate, onUpdate, prefill, clearPrefill, m
 /* ===========================================================================
    INICIO
 =========================================================================== */
-function Inicio({ inventarios, incidencias, alertas, resumenAlertas, medByV, config, goTo, avisosPrevision = [], hayConsumos }) {
+/* ---------------------------------------------------------------------------
+   INICIO · gráfica de stock frente a la banda MIN–MAX (solo presentación)
+   Usa los mismos datos y el mismo stockLevel que los avisos de reposición.
+--------------------------------------------------------------------------- */
+const fechaCorta = (v) => { const d = toDate(v); return d ? `${d.getDate()} ${MESES_CORTOS[d.getMonth()]}` : String(v || ""); };
+const COLOR_NIVEL = { crit: C.red, warn: C.yellow, ok: C.green };
+const numOrNull = (v) => (v === "" || v == null || isNaN(Number(v)) ? null : Number(v));
+
+// Serie de ATHOS REAL por semana para cada Código V (vacío ≠ 0: los vacíos no se dibujan)
+function seriesStock(inventarios) {
+  const porV = {};
+  for (const r of inventarios || []) {
+    if (!r || !r.codigoV || !r.fecha) continue;
+    const v = numOrNull(r.real);
+    if (v == null) continue;
+    (porV[r.codigoV] = porV[r.codigoV] || {})[r.fecha] = { fecha: r.fecha, real: v, nombre: r.nombre, grupo: r.grupo };
+  }
+  const out = {};
+  for (const cv of Object.keys(porV)) out[cv] = Object.values(porV[cv]).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+  return out;
+}
+
+function TooltipStock({ active, payload, med }) {
+  if (!active || !payload || !payload.length) return null;
+  const p = payload[0].payload;
+  const sl = stockLevel(p.real, med);
+  return (
+    <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 10, padding: "8px 10px", boxShadow: "0 8px 24px rgba(17,17,17,0.10)", fontFamily: FONT_APP, minWidth: 150 }}>
+      <div style={{ fontSize: 12, color: C.muted }}>{fmtDate(p.fecha)}</div>
+      <div style={{ fontSize: 18, fontWeight: 500, color: C.text, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>{p.real} <span style={{ fontSize: 12, color: C.muted, fontWeight: 400 }}>uds</span></div>
+      {sl && <div style={{ marginTop: 6 }}><Badge level={sl.level}>{sl.txt}</Badge></div>}
+    </div>
+  );
+}
+
+function GraficaStock({ serie, med }) {
+  const reduce = useReducedMotion();
+  const min = med ? numOrNull(med.min) : null;
+  const max = med ? numOrNull(med.max) : null;
+  const conBanda = min != null && max != null && !(min === 0 && max === 0);
+  const datos = serie.slice(-16);
+  const techo = Math.max(...datos.map((d) => d.real), conBanda ? max : 0) * 1.12 || 10;
+  const idGrad = "gradStock";
+  const Punto = (props) => {
+    const { cx, cy, payload, index } = props;
+    if (cx == null || cy == null) return null;
+    const sl = stockLevel(payload.real, med);
+    const ult = index === datos.length - 1;
+    return <circle cx={cx} cy={cy} r={ult ? 5 : 3.5} fill={ult ? (sl ? COLOR_NIVEL[sl.level] : C.accent) : C.card} stroke={sl ? COLOR_NIVEL[sl.level] : C.accent} strokeWidth={ult ? 2.5 : 1.75} />;
+  };
+  return (
+    <ResponsiveContainer width="100%" height={300}>
+      <ComposedChart data={datos} margin={{ top: 12, right: 12, bottom: 0, left: -8 }}>
+        <defs>
+          <linearGradient id={idGrad} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={C.accent} stopOpacity={0.16} />
+            <stop offset="100%" stopColor={C.accent} stopOpacity={0} />
+          </linearGradient>
+        </defs>
+        <CartesianGrid vertical={false} stroke="#EDEDEF" />
+        {conBanda && <ReferenceArea y1={min} y2={max} fill={C.green} fillOpacity={0.06} stroke="none" ifOverflow="extendDomain" />}
+        {conBanda && <ReferenceLine y={max} stroke="#A1A1AA" strokeDasharray="3 4" label={{ value: `MAX ${max}`, position: "insideTopRight", fill: C.muted, fontSize: 11, fontFamily: "Geist Mono, monospace" }} />}
+        {conBanda && <ReferenceLine y={min} stroke={C.red} strokeOpacity={0.55} strokeDasharray="3 4" label={{ value: `MIN ${min}`, position: "insideBottomRight", fill: C.red, fontSize: 11, fontFamily: "Geist Mono, monospace" }} />}
+        <XAxis dataKey="fecha" tickFormatter={fechaCorta} tickLine={false} axisLine={false} tick={{ fill: C.muted, fontSize: 11, fontFamily: "Geist Mono, monospace" }} minTickGap={18} dy={6} />
+        <YAxis domain={[0, Math.ceil(techo)]} tickLine={false} axisLine={false} tick={{ fill: C.muted, fontSize: 11, fontFamily: "Geist Mono, monospace" }} width={52} allowDecimals={false} />
+        <Tooltip content={<TooltipStock med={med} />} cursor={{ stroke: C.accent, strokeOpacity: 0.25, strokeWidth: 1 }} />
+        <Area type="monotone" dataKey="real" stroke={C.accent} strokeWidth={2.25} fill={`url(#${idGrad})`} dot={<Punto />} activeDot={{ r: 5, fill: C.accent, stroke: C.card, strokeWidth: 2 }}
+          isAnimationActive={!reduce} animationDuration={900} animationEasing="ease-out" />
+      </ComposedChart>
+    </ResponsiveContainer>
+  );
+}
+
+function PanelStock({ inventarios, medByV }) {
+  const series = useMemo(() => seriesStock(inventarios), [inventarios]);
+  // Último recuento conocido de cada medicamento con niveles MIN/MAX
+  const ultimos = useMemo(() => Object.entries(series).map(([cv, sr]) => {
+    const u = sr[sr.length - 1]; const med = medByV[cv];
+    const sl = stockLevel(u.real, med);
+    const max = med ? numOrNull(med.max) : null;
+    return { cv, nombre: (med && med.nombre) || u.nombre || cv, grupo: (med && med.grupo) || u.grupo, real: u.real, fecha: u.fecha, sl, med, ratio: max ? u.real / max : null, n: sr.length };
+  }), [series, medByV]);
+  const [grupo, setGrupo] = useState("ORAL");
+  const delGrupo = ultimos.filter((x) => x.grupo === grupo);
+  const orden = { crit: 0, warn: 1, ok: 2 };
+  const ranking = [...delGrupo].filter((x) => x.sl).sort((a, b) => (orden[a.sl.level] - orden[b.sl.level]) || ((a.ratio ?? 9) - (b.ratio ?? 9)));
+  const porDefecto = (ranking[0] || delGrupo[0] || {}).cv;
+  const [sel, setSel] = useState(null);
+  const cv = sel && delGrupo.some((x) => x.cv === sel) ? sel : porDefecto;
+  const actual = ultimos.find((x) => x.cv === cv);
+  const nCrit = delGrupo.filter((x) => x.sl && x.sl.level === "crit").length;
+  const nWarn = delGrupo.filter((x) => x.sl && x.sl.level === "warn").length;
+
+  if (!ultimos.length) {
+    return <Card style={{ marginBottom: 16 }}><Empty icon={<ClipboardList size={22} />} text="Cuando guardes inventarios verás aquí la evolución del stock frente a sus niveles MIN y MAX." /></Card>;
+  }
+  return (
+    <div className="ef-in ef-in-2 ef-hero" style={{ marginBottom: 16 }}>
+      <Card style={{ minWidth: 0, padding: "20px 20px 12px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 13, color: C.muted }}>Stock frente a MIN–MAX · ATHOS REAL por semana</div>
+            <div style={{ fontSize: 18, fontWeight: 500, color: C.text, marginTop: 4, display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}>
+              {actual ? nombreSinCodigoV(actual.nombre) : "—"}
+              {actual && <span style={{ fontFamily: FONT_MONO, fontSize: 12, color: C.muted, fontWeight: 400 }}>{actual.cv}</span>}
+            </div>
+          </div>
+          <GroupToggle value={grupo} onChange={(g) => { setGrupo(g); setSel(null); }} />
+        </div>
+        {actual && (
+          <div style={{ display: "flex", gap: 24, marginTop: 14, flexWrap: "wrap", alignItems: "flex-end" }}>
+            <div>
+              <div style={{ fontSize: 32, fontWeight: 500, letterSpacing: "-0.02em", color: C.text, lineHeight: 1 }}><Cifra key={actual.cv} value={actual.real} /> <span style={{ fontSize: 13, color: C.muted, fontWeight: 400, letterSpacing: 0 }}>uds el {fechaCorta(actual.fecha)}</span></div>
+            </div>
+            {actual.sl && <Badge level={actual.sl.level}>{actual.sl.txt}</Badge>}
+            {actual.med && numOrNull(actual.med.max) != null && <span style={{ fontSize: 12, color: C.muted, fontFamily: FONT_MONO }}>MIN {actual.med.min} · MAX {actual.med.max}</span>}
+          </div>
+        )}
+        <div style={{ marginTop: 8 }}>
+          {actual && <GraficaStock key={actual.cv} serie={series[actual.cv]} med={actual.med} />}
+        </div>
+        <div style={{ display: "flex", gap: 16, fontSize: 12, color: C.muted, padding: "4px 4px 6px", flexWrap: "wrap" }}>
+          <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}><span style={{ width: 14, height: 2, background: C.accent, borderRadius: 2 }} />Stock contado</span>
+          <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}><span style={{ width: 14, height: 10, background: C.green, opacity: 0.18, borderRadius: 3 }} />Banda MIN–MAX</span>
+          <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}><span style={{ width: 8, height: 8, borderRadius: 999, border: `2px solid ${C.red}` }} />Bajo mínimo</span>
+        </div>
+      </Card>
+
+      <Card style={{ minWidth: 0, padding: 0, display: "flex", flexDirection: "column" }}>
+        <div style={{ padding: "18px 20px 12px", borderBottom: `1px solid ${C.border}` }}>
+          <div style={{ fontSize: 13, color: C.muted }}>Nivel de stock · último recuento</div>
+          <div style={{ display: "flex", gap: 14, marginTop: 6, fontSize: 13, color: C.sub }}>
+            <span><b style={{ fontWeight: 500, color: C.red, fontVariantNumeric: "tabular-nums" }}>{nCrit}</b> bajo mínimo</span>
+            <span><b style={{ fontWeight: 500, color: C.yellow, fontVariantNumeric: "tabular-nums" }}>{nWarn}</b> por debajo del máximo</span>
+          </div>
+        </div>
+        <div style={{ overflowY: "auto", maxHeight: 392, padding: 6 }}>
+          {ranking.map((x, i) => {
+            const on = x.cv === cv;
+            const max = numOrNull(x.med.max), min = numOrNull(x.med.min);
+            const pct = Math.min(1, x.real / (max || 1));
+            const pMin = max ? Math.min(1, min / max) : 0;
+            return (
+              <button key={x.cv} onClick={() => setSel(x.cv)} className="ef-nav" style={{ width: "100%", textAlign: "left", border: "none", cursor: "pointer", borderRadius: 8, padding: "9px 12px", background: on ? C.raised : "transparent", display: "block", boxShadow: on ? "inset 0 0 0 1px rgba(17,17,17,0.05)" : "none" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
+                  <span style={{ fontSize: 13, color: C.text, fontWeight: on ? 500 : 400, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{nombreSinCodigoV(x.nombre)}</span>
+                  <span style={{ fontSize: 12, fontFamily: FONT_MONO, color: x.sl.level === "ok" ? C.muted : COLOR_NIVEL[x.sl.level], flexShrink: 0 }}>{x.real}<span style={{ color: C.muted }}>/{max}</span></span>
+                </div>
+                <div style={{ position: "relative", height: 4, borderRadius: 4, background: "#EDEDEF", marginTop: 7, overflow: "visible" }}>
+                  <div className="ef-grow" style={{ animationDelay: `${Math.min(i, 12) * 35}ms`, position: "absolute", left: 0, top: 0, bottom: 0, width: `${Math.max(2, pct * 100)}%`, borderRadius: 4, background: COLOR_NIVEL[x.sl.level] }} />
+                  <div title={`MIN ${min}`} style={{ position: "absolute", left: `${pMin * 100}%`, top: -3, width: 1.5, height: 10, background: C.text, opacity: 0.35 }} />
+                </div>
+              </button>
+            );
+          })}
+          {ranking.length === 0 && <Empty small icon={<Pill size={18} />} text="Sin recuentos con niveles en este grupo." />}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function Inicio({ pedidos = [], inventarios, incidencias, alertas, resumenAlertas, medByV, config, goTo, avisosPrevision = [], hayConsumos }) {
   const fechas = [...new Set(inventarios.map((r) => r.fecha))].sort().reverse();
   const ultima = fechas[0];
   const ultInv = inventarios.filter((r) => r.fecha === ultima);
@@ -2974,13 +3249,14 @@ function Inicio({ inventarios, incidencias, alertas, resumenAlertas, medByV, con
   const bajoMin = conNivel.filter((x) => x.sl.level === "crit").map((x) => x.r);
   const bajoMax = conNivel.filter((x) => x.sl.level === "warn").map((x) => x.r);
   const filaPedir = (r, level) => (
-    <div key={r.codigoV} style={{ border: `1px solid ${level === "crit" ? C.red : C.yellow}`, background: level === "crit" ? C.redBg : C.yellowBg, borderRadius: 10, padding: "8px 12px", marginBottom: 6, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-      <div><span style={{ fontWeight: 700, color: C.text, fontSize: 14 }}>{r.nombre}</span> <span style={{ fontFamily: "monospace", fontSize: 11, color: C.sub }}>({r.codigoV})</span></div>
-      <span style={{ fontSize: 12, color: C.sub, whiteSpace: "nowrap" }}>stock {r.real}</span>
+    <div key={r.codigoV} style={{ border: `1px solid ${level === "crit" ? C.red : C.yellow}`, background: level === "crit" ? C.redBg : C.yellowBg, borderRadius: 10, padding: "8px 12px", marginBottom: 6, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+      <span aria-hidden style={{ width: 7, height: 7, borderRadius: 999, background: level === "crit" ? C.red : C.yellow, flexShrink: 0 }} />
+      <div style={{ flex: 1, minWidth: 0 }}><span style={{ color: C.text, fontSize: 14 }}>{r.nombre}</span> <span style={{ fontFamily: FONT_MONO, fontSize: 11, color: C.muted }}>{r.codigoV}</span></div>
+      <span style={{ fontSize: 12, color: C.muted, whiteSpace: "nowrap", fontFamily: FONT_MONO }}>{r.real} uds</span>
     </div>
   );
   // Lista de "hay que pedir" separada por Orales / Intravenosos
-  const subCab = { fontSize: 12, fontWeight: 700, color: C.sub, textTransform: "uppercase", letterSpacing: 0.4, display: "flex", gap: 6, alignItems: "center" };
+  const subCab = { fontSize: 12, fontWeight: 600, color: C.sub, display: "flex", gap: 6, alignItems: "center" };
   const seccionPedir = (filas, level) => {
     const orales = filas.filter((r) => r.grupo === "ORAL");
     const iv = filas.filter((r) => r.grupo === "IV");
@@ -2996,33 +3272,46 @@ function Inicio({ inventarios, incidencias, alertas, resumenAlertas, medByV, con
 
   return (
     <div>
-      <SectionTitle title="Inicio" desc="Estado general de la gestión de estupefacientes del Servicio de Farmacia." />
+      <SectionTitle title="Inicio" desc="Estado general de la gestión de estupefacientes del Servicio de Farmacia" />
 
-      <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 18 }}>
-        <SplitStat icon={<AlertTriangle size={18} />} label="Incidencias sin resolver" oral={cont(incGr, "ORAL")} iv={cont(incGr, "IV")} tone={incGr.length ? "warn" : "ok"} />
-        <SplitStat icon={<Bell size={18} />} label="Alertas pendientes" oral={cont(alGr, "ORAL")} iv={cont(alGr, "IV")} tone={alGr.length ? "warn" : "ok"} />
-        <SplitStat icon={<ShieldAlert size={18} />} label="Descuadres graves (rojos)" oral={cont(rojoGr, "ORAL")} iv={cont(rojoGr, "IV")} tone={rojoGr.length ? "crit" : "ok"} />
-        <SplitStat icon={<ClipboardList size={18} />} label="Desde último inventario" oral={diasDe("ORAL")} iv={diasDe("IV")} tone="info" />
+      <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 16 }}>
+        <SplitStat className="ef-in ef-in-1" icon={<AlertTriangle size={16} />} label="Incidencias sin resolver" oral={cont(incGr, "ORAL")} iv={cont(incGr, "IV")} tone={incGr.length ? "warn" : "ok"} />
+        <SplitStat className="ef-in ef-in-2" icon={<Bell size={16} />} label="Alertas pendientes" oral={cont(alGr, "ORAL")} iv={cont(alGr, "IV")} tone={alGr.length ? "warn" : "ok"} />
+        <SplitStat className="ef-in ef-in-3" icon={<ShieldAlert size={16} />} label="Descuadres graves" oral={cont(rojoGr, "ORAL")} iv={cont(rojoGr, "IV")} tone={rojoGr.length ? "crit" : "ok"} />
+        <SplitStat className="ef-in ef-in-4" icon={<ClipboardList size={16} />} label="Desde el último inventario" oral={diasDe("ORAL")} iv={diasDe("IV")} tone="info" />
       </div>
 
+      <PanelStock inventarios={inventarios} medByV={medByV} />
+
+      <Card className="ef-in ef-in-3" style={{ marginBottom: 16 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 14 }}>
+          <div>
+            <div style={{ fontSize: 13, color: C.muted }}>Flujo de pedidos · últimos 90 días</div>
+            <div style={{ fontSize: 16, fontWeight: 500, color: C.text, marginTop: 2 }}>Dónde está cada pedido</div>
+          </div>
+          <button style={btnGhost} onClick={() => goTo("pedidos")}>Registro de pedidos <ArrowRight size={14} /></button>
+        </div>
+        <FlujoPedidos pedidos={pedidos} dias={90} />
+      </Card>
+
       {/* HERO: estupefacientes que hay que pedir (#21) */}
-      <Card style={{ marginBottom: 16, borderColor: bajoMin.length ? C.red : bajoMax.length ? C.yellow : C.border }}>
+      <Card className="ef-in ef-in-4" style={{ marginBottom: 16, borderColor: bajoMin.length ? C.red : bajoMax.length ? C.yellow : C.border }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 6 }}>
-          <div style={{ fontSize: 20, fontWeight: 800, color: C.text, display: "flex", gap: 10, alignItems: "center" }}><PackageSearch size={22} /> Estupefacientes que hay que pedir</div>
+          <div style={{ fontSize: 16, fontWeight: 500, color: C.text, display: "flex", gap: 10, alignItems: "center" }}><PackageSearch size={18} color={C.muted} /> Estupefacientes que hay que pedir</div>
           <button style={btnPrimary} onClick={() => goTo("pedidos")}>Ir a pedidos <ArrowRight size={15} /></button>
         </div>
         {ultInv.length === 0 ? (
           <Empty icon={<PackageSearch size={26} />} text="Registra un inventario para ver qué estupefacientes hay que pedir." />
         ) : (bajoMin.length === 0 && bajoMax.length === 0) ? (
-          <div style={{ display: "flex", gap: 8, alignItems: "center", color: C.green, fontWeight: 700, fontSize: 15, padding: "12px 0" }}><CheckCircle2 size={20} /> Todo el stock está en niveles óptimos. No hay que pedir nada.</div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", color: C.green, fontWeight: 600, fontSize: 15, padding: "12px 0" }}><CheckCircle2 size={20} /> Todo el stock está en niveles óptimos. No hay que pedir nada.</div>
         ) : (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 18, marginTop: 12 }}>
             <div>
-              <div style={{ fontSize: 15, fontWeight: 800, color: C.red, marginBottom: 10, display: "flex", gap: 8, alignItems: "baseline" }}><span style={{ fontSize: 26 }}>{bajoMin.length}</span> bajo mínimo · urgente a COFARTE</div>
+              <div style={{ fontSize: 14, color: C.sub, marginBottom: 10, display: "flex", gap: 8, alignItems: "baseline" }}><span style={{ fontSize: 28, fontWeight: 500, color: C.red, letterSpacing: "-0.02em" }}><Cifra value={bajoMin.length} /></span> bajo mínimo · urgente a COFARTE</div>
               {bajoMin.length ? seccionPedir(bajoMin, "crit") : <div style={{ fontSize: 13, color: C.sub }}>Ninguno.</div>}
             </div>
             <div>
-              <div style={{ fontSize: 15, fontWeight: 800, color: C.yellow, marginBottom: 10, display: "flex", gap: 8, alignItems: "baseline" }}><span style={{ fontSize: 26 }}>{bajoMax.length}</span> por debajo del máximo · pedir a laboratorio</div>
+              <div style={{ fontSize: 14, color: C.sub, marginBottom: 10, display: "flex", gap: 8, alignItems: "baseline" }}><span style={{ fontSize: 28, fontWeight: 500, color: C.yellow, letterSpacing: "-0.02em" }}><Cifra value={bajoMax.length} /></span> por debajo del máximo · pedir a laboratorio</div>
               {bajoMax.length ? seccionPedir(bajoMax, "warn") : <div style={{ fontSize: 13, color: C.sub }}>Ninguno.</div>}
             </div>
           </div>
@@ -3030,25 +3319,25 @@ function Inicio({ inventarios, incidencias, alertas, resumenAlertas, medByV, con
       </Card>
 
       {/* Previsión: hay que pedir (avisos calculados al cargar, F7) */}
-      <Card style={{ marginBottom: 16, borderColor: avisosPrevision.length ? (avisosPrevision.some((a) => a.nivel === "crit") ? C.red : C.yellow) : C.border }}>
+      <Card className="ef-in ef-in-5" style={{ marginBottom: 16, borderColor: avisosPrevision.length ? (avisosPrevision.some((a) => a.nivel === "crit") ? C.red : C.yellow) : C.border }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-          <div style={{ fontSize: 16, fontWeight: 800, color: C.text, display: "flex", gap: 8, alignItems: "center" }}><TrendingDown size={18} /> Previsión de pedidos</div>
+          <div style={{ fontSize: 16, fontWeight: 500, color: C.text, display: "flex", gap: 10, alignItems: "center" }}><TrendingDown size={18} color={C.muted} /> Previsión de pedidos</div>
           <button style={btnGhost} onClick={() => goTo("prevision")}>Ver previsión <ArrowRight size={14} /></button>
         </div>
         {!hayConsumos ? (
           <div style={{ marginTop: 10, fontSize: 13, color: C.sub }}>No hay consumos registrados. Introdúcelos en Previsión para calcular cuándo pedir cada estupefaciente.</div>
         ) : avisosPrevision.length === 0 ? (
-          <div style={{ marginTop: 10, display: "flex", gap: 8, alignItems: "center", color: C.green, fontWeight: 700, fontSize: 14 }}><CheckCircle2 size={18} /> Ningún estupefaciente requiere pedido en los próximos 15 días.</div>
+          <div style={{ marginTop: 10, display: "flex", gap: 8, alignItems: "center", color: C.green, fontWeight: 600, fontSize: 14 }}><CheckCircle2 size={18} /> Ningún estupefaciente requiere pedido en los próximos 15 días.</div>
         ) : (<>
-          <div style={{ fontWeight: 700, color: C.text, marginTop: 10, display: "flex", gap: 8, alignItems: "center" }}>
+          <div style={{ fontWeight: 600, color: C.text, marginTop: 10, display: "flex", gap: 8, alignItems: "center" }}>
             <BellRing size={16} color={avisosPrevision.some((a) => a.nivel === "crit") ? C.red : C.yellow} />
             Hay que pedir {avisosPrevision.length} {avisosPrevision.length === 1 ? "estupefaciente" : "estupefacientes"}
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(280px,1fr))", gap: 8, marginTop: 10 }}>
             {avisosPrevision.map((a) => (
               <button key={a.codigoV} onClick={() => goTo("prevision")} style={{ textAlign: "left", cursor: "pointer", border: `1px solid ${C.border}`, borderRadius: 10, padding: "8px 11px", background: a.nivel === "crit" ? C.redBg : C.yellowBg }}>
-                <div style={{ fontSize: 13, fontWeight: 700, color: C.text }}>{a.nombre}</div>
-                <div style={{ fontSize: 12, color: C.sub, marginTop: 2 }}><span style={{ fontFamily: "monospace" }}>{a.codigoV}</span> · {a.accion} · {a.dias === 0 ? "hoy" : `en ${a.dias} días`}</div>
+                <div style={{ fontSize: 13, fontWeight: 600, color: C.text }}>{a.nombre}</div>
+                <div style={{ fontSize: 12, color: C.sub, marginTop: 2 }}><span style={{ fontFamily: FONT_MONO }}>{a.codigoV}</span> · {a.accion} · {a.dias === 0 ? "hoy" : `en ${a.dias} días`}</div>
                 <div style={{ fontSize: 11.5, color: C.sub, marginTop: 2 }}>stock {a.stock} uds · umbral {a.umbral}</div>
               </button>
             ))}
@@ -3058,8 +3347,8 @@ function Inicio({ inventarios, incidencias, alertas, resumenAlertas, medByV, con
       </Card>
 
       {/* Detector de alertas (resumen del último análisis) */}
-      <Card>
-        <div style={{ fontWeight: 700, color: C.text, display: "flex", gap: 8, alignItems: "center" }}><ShieldAlert size={17} /> Detector de alertas
+      <Card className="ef-in ef-in-5">
+        <div style={{ fontSize: 16, fontWeight: 500, color: C.text, display: "flex", gap: 10, alignItems: "center" }}><ShieldAlert size={18} color={C.muted} /> Detector de alertas
           {resumenAlertas && resumenAlertas.fecha && <span style={{ marginLeft: "auto" }}><Badge level={resumenAlertas.criticas ? "crit" : "ok"}>{resumenAlertas.criticas} críticas</Badge></span>}
         </div>
         {(!resumenAlertas || !resumenAlertas.fecha) ? (
@@ -3078,9 +3367,9 @@ function Inicio({ inventarios, incidencias, alertas, resumenAlertas, medByV, con
 
 function Empty({ icon, text, small }) {
   return (
-    <div style={{ textAlign: "center", padding: small ? "16px 8px" : "34px 16px", color: C.sub }}>
-      <div style={{ opacity: 0.5 }}>{icon}</div>
-      <div style={{ marginTop: 8, fontSize: small ? 12 : 14 }}>{text}</div>
+    <div style={{ textAlign: "center", padding: small ? "16px 8px" : "36px 16px", color: C.muted }}>
+      <div style={{ display: "inline-flex", padding: small ? 8 : 12, borderRadius: 12, background: C.raised, color: C.muted }}>{icon}</div>
+      <div style={{ marginTop: 10, fontSize: small ? 12 : 14, color: C.sub }}>{text}</div>
     </div>
   );
 }
@@ -3148,7 +3437,7 @@ function AlertasView({ alertas, onEstado, onPedir }) {
                     </div>
                   )}</td>
                   <td style={{ ...td, minWidth: 200 }}>{a.medicamento}</td>
-                  <td style={{ ...td, fontFamily: "monospace", fontSize: 12 }}>{a.codigoV || "—"}</td>
+                  <td style={{ ...td, fontFamily: FONT_MONO, fontSize: 12 }}>{a.codigoV || "—"}</td>
                   <td style={{ ...td, whiteSpace: "nowrap" }}>{a.fecha ? (String(a.fecha).includes("-") ? fmtDate(a.fecha) : a.fecha) : "—"}</td>
                   <td style={td}>{a.detalle}</td>
                   <td style={td}><Badge level={estadoBadgeLevel[a.estado] || "none"}>{a.estado}</Badge></td>
@@ -3234,7 +3523,7 @@ function ConfiguracionView({ config, onSave, cnCatalogo, meds, onSaveCn, onSaveN
   return (
     <div>
       <SectionTitle title="Configuración" desc="Ajustes de la app: descuadres, niveles de pedido y códigos nacionales." />
-      <div style={{ display: "inline-flex", background: "#EEF0F6", borderRadius: 10, padding: 3, marginBottom: 18, flexWrap: "wrap", gap: 2 }}>
+      <div style={{ display: "inline-flex", background: C.raised, borderRadius: 10, padding: 3, marginBottom: 18, flexWrap: "wrap", gap: 2 }}>
         {[["descuadres", "Descuadres"], ["niveles", "Niveles de pedido"], ["cn", "Códigos Nacionales"]].map(([id, label]) => (
           <button key={id} onClick={() => setTab(id)} style={{ border: "none", cursor: "pointer", padding: "8px 16px", borderRadius: 8, fontWeight: 600, fontSize: 13, background: tab === id ? "#fff" : "transparent", color: tab === id ? C.text : C.sub, boxShadow: tab === id ? "0 1px 3px rgba(0,0,0,0.1)" : "none" }}>{label}</button>
         ))}
@@ -3246,7 +3535,7 @@ function ConfiguracionView({ config, onSave, cnCatalogo, meds, onSaveCn, onSaveN
         </div>
         {ok && <div style={{ background: C.greenBg, color: C.green, borderRadius: 10, padding: "10px 14px", marginBottom: 16, fontSize: 13, fontWeight: 600, display: "flex", gap: 8, alignItems: "center" }}><CheckCircle2 size={16} /> Configuración de descuadres guardada.</div>}
         <Card style={{ marginBottom: 16 }}>
-          <div style={{ fontWeight: 700, color: C.text, marginBottom: 4 }}>Umbrales de descuadre por tipo</div>
+          <div style={{ fontWeight: 600, color: C.text, marginBottom: 4 }}>Umbrales de descuadre por tipo</div>
           <div style={{ fontSize: 13, color: C.sub, marginBottom: 14 }}>Un descuadre de <b>0</b> = sin descuadre. Escribe libremente a partir de cuántas unidades empieza cada color: cada color va desde su número hasta justo antes del siguiente, y el rojo no tiene tope. Un descuadre por debajo del amarillo se considera sin relevancia (sin color).</div>
           <div style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 620 }}>
@@ -3270,7 +3559,7 @@ function ConfiguracionView({ config, onSave, cnCatalogo, meds, onSaveCn, onSaveN
           </div>
         </Card>
         <Card>
-          <div style={{ fontWeight: 700, color: C.text, marginBottom: 4 }}>¿Cuándo se genera una alerta de descuadre?</div>
+          <div style={{ fontWeight: 600, color: C.text, marginBottom: 4 }}>¿Cuándo se genera una alerta de descuadre?</div>
           <div style={{ fontSize: 13, color: C.sub, marginBottom: 14 }}>Al guardar un inventario, se crea una alerta en la pestaña <b>Alertas</b> para los descuadres del nivel marcado.</div>
           <div style={{ display: "flex", gap: 18, flexWrap: "wrap" }}>
             {[["warn", "Amarillo (leve)"], ["orange", "Naranja (moderado)"], ["crit", "Rojo (grave)"]].map(([k, label]) => (
@@ -3300,7 +3589,7 @@ function ConfiguracionView({ config, onSave, cnCatalogo, meds, onSaveCn, onSaveN
                 {nivFiltrado.length === 0 && <tr><td colSpan={4} style={{ ...td, textAlign: "center", color: C.sub }}>Sin medicamentos en este grupo.</td></tr>}
                 {nivFiltrado.map((m) => (
                   <tr key={m.codigoV}>
-                    <td style={{ ...td, fontFamily: "monospace", fontSize: 12 }}>{m.codigoV}</td>
+                    <td style={{ ...td, fontFamily: FONT_MONO, fontSize: 12 }}>{m.codigoV}</td>
                     <td style={{ ...td, minWidth: 220 }}>{m.nombre}</td>
                     <td style={td}><input value={m.max == null ? "" : m.max} onChange={(e) => setNiv(m.codigoV, "max", e.target.value)} style={miniInput} placeholder="—" /></td>
                     <td style={td}><input value={m.min == null ? "" : m.min} onChange={(e) => setNiv(m.codigoV, "min", e.target.value)} style={miniInput} placeholder="—" /></td>
@@ -3547,7 +3836,7 @@ function Grafica({ p }) {
       <g>
         <line x1={xr} y1={MT} x2={xr} y2={H - MB} stroke={color} strokeWidth="1.3" strokeDasharray="3 4" opacity="0.8" />
         <rect x={x - 45} y={y} width="90" height="16" rx="8" fill={color} />
-        <text x={x} y={y + 11.5} textAnchor="middle" fontSize="10" fontWeight="700" fill="#fff">{texto} {fmtCorta(cruce.fecha)}</text>
+        <text x={x} y={y + 11.5} textAnchor="middle" fontSize="10" fontWeight="600" fill="#fff">{texto} {fmtCorta(cruce.fecha)}</text>
       </g>
     );
   };
@@ -3564,13 +3853,13 @@ function Grafica({ p }) {
         ))}
         <rect x={hoyX} y={MT} width={Math.max(W - MR - hoyX, 0)} height={H - MT - MB} fill={C.accent} opacity="0.04" />
         <line x1={hoyX} y1={MT} x2={hoyX} y2={H - MB} stroke={C.indigo2} strokeWidth="1.5" />
-        <text x={hoyX - 6} y={H - MB - 7} textAnchor="end" fontSize="9.5" fontWeight="700" fill={C.indigo2} opacity="0.8">último recuento</text>
+        <text x={hoyX - 6} y={H - MB - 7} textAnchor="end" fontSize="9.5" fontWeight="600" fill={C.indigo2} opacity="0.8">último recuento</text>
         {p.tieneUmbrales && (
           <>
             <line x1={ML} y1={Y(p.med.max)} x2={W - MR} y2={Y(p.med.max)} stroke={C.yellow} strokeWidth="1.3" strokeDasharray="6 5" />
-            <text x={ML + 3} y={Y(p.med.max) - 5} fontSize="9.5" fontWeight="700" fill={C.yellow}>umbral laboratorio · {p.med.max}</text>
+            <text x={ML + 3} y={Y(p.med.max) - 5} fontSize="9.5" fontWeight="600" fill={C.yellow}>umbral laboratorio · {p.med.max}</text>
             <line x1={ML} y1={Y(p.med.min)} x2={W - MR} y2={Y(p.med.min)} stroke={C.red} strokeWidth="1.3" strokeDasharray="6 5" />
-            <text x={ML + 3} y={Y(p.med.min) - 5} fontSize="9.5" fontWeight="700" fill={C.red}>umbral COFARTE · {p.med.min}</text>
+            <text x={ML + 3} y={Y(p.med.min) - 5} fontSize="9.5" fontWeight="600" fill={C.red}>umbral COFARTE · {p.med.min}</text>
           </>
         )}
         {marca(p.cruceLab, C.yellow, "laboratorio", 0)}
@@ -3666,7 +3955,7 @@ function leerConsumoMedio(file) {
 function PrevFila({ color, icono, etiqueta, valor }) {
   return (
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, fontSize: 12 }}>
-      <span style={{ display: "inline-flex", gap: 5, alignItems: "center", color, fontWeight: 700 }}>{icono}{etiqueta}</span>
+      <span style={{ display: "inline-flex", gap: 5, alignItems: "center", color, fontWeight: 600 }}>{icono}{etiqueta}</span>
       <span style={{ color: C.text, fontWeight: 600 }}>{valor}</span>
     </div>
   );
@@ -3675,7 +3964,7 @@ function PrevDato({ label, valor }) {
   return (
     <div>
       <div style={{ fontSize: 11, color: C.sub, fontWeight: 600 }}>{label}</div>
-      <div style={{ fontSize: 17, fontWeight: 700, color: C.text }}>{valor}</div>
+      <div style={{ fontSize: 17, fontWeight: 600, color: C.text }}>{valor}</div>
     </div>
   );
 }
@@ -3683,7 +3972,7 @@ function PrevMarco({ children }) {
   return (
     <div>
       <SectionTitle title="Previsión de pedidos" desc="Cuándo hay que pedir cada estupefaciente, según el stock de los inventarios semanales, el consumo medio y los pedidos ya cursados." />
-      <div style={{ background: "#EEF0FF", border: `1px solid ${C.accent}33`, color: C.indigo2, borderRadius: 12, padding: "9px 13px", marginBottom: 16, fontSize: 12.5, display: "flex", gap: 8, alignItems: "center" }}>
+      <div style={{ background: C.accentTint, border: `1px solid ${C.accent}33`, color: C.indigo2, borderRadius: 12, padding: "9px 13px", marginBottom: 16, fontSize: 12.5, display: "flex", gap: 8, alignItems: "center" }}>
         <Database size={15} /> Verde: más de 15 días o pedido ya cursado · Amarillo: pedir a laboratorio en menos de 15 días · Rojo: menos de 3 días
       </div>
       {children}
@@ -3792,7 +4081,7 @@ function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onG
         <Card style={{ marginBottom: 14 }}>
           <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
             <div style={{ flex: 1, minWidth: 280 }}>
-              <div style={{ fontWeight: 700, color: C.text }}>Consumos semanales</div>
+              <div style={{ fontWeight: 600, color: C.text }}>Consumos semanales</div>
               <p style={{ fontSize: 13, color: C.sub, margin: "4px 0 0" }}>
                 Se conservan los del último uso. Actualiza los que quieras, deja el resto como están.
                 Un medicamento sin consumo no entra en la previsión.
@@ -3849,7 +4138,7 @@ function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onG
                         {m.grupo === "ORAL" ? <Pill size={13} color={C.sub} style={{ verticalAlign: -2, marginRight: 6 }} /> : <Syringe size={13} color={C.sub} style={{ verticalAlign: -2, marginRight: 6 }} />}
                         {m.nombre}
                       </td>
-                      <td style={{ ...td, fontFamily: "monospace", fontSize: 12 }}>{m.codigoV}</td>
+                      <td style={{ ...td, fontFamily: FONT_MONO, fontSize: 12 }}>{m.codigoV}</td>
                       <td style={td}>
                         <input value={c.media ?? ""} onChange={(e) => setMedia(m.codigoV, e.target.value)} inputMode="decimal" placeholder="—"
                           style={{ width: 92, padding: "6px 9px", border: `1px solid ${valido ? C.border : C.yellow}`, borderRadius: 8, fontSize: 13, textAlign: "center" }} />
@@ -3867,12 +4156,12 @@ function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onG
 
         {noCatalogo.length > 0 && (
           <Card style={{ marginTop: 14, borderColor: C.yellow, background: C.yellowBg }}>
-            <div style={{ fontWeight: 700, color: C.text, display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
+            <div style={{ fontWeight: 600, color: C.text, display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
               <AlertTriangle size={15} /> Con consumo en el archivo pero fuera del catálogo oficial ({noCatalogo.length})
             </div>
             <ul style={{ margin: "7px 0 0", paddingLeft: 20, fontSize: 12.5, color: C.text }}>
               {noCatalogo.map((c) => (
-                <li key={c.codigoV}>{c.nombreExport || "sin denominación"} — <b style={{ fontFamily: "monospace" }}>{c.codigoV}</b> · {c.media.toFixed(1)} uds/semana</li>
+                <li key={c.codigoV}>{c.nombreExport || "sin denominación"} — <b style={{ fontFamily: FONT_MONO }}>{c.codigoV}</b> · {c.media.toFixed(1)} uds/semana</li>
               ))}
             </ul>
             <div style={{ fontSize: 11.5, color: C.sub, marginTop: 6 }}>Sin umbrales definidos no se les puede calcular fecha de pedido.</div>
@@ -3890,7 +4179,7 @@ function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onG
       if (cruce.yaPasado) return <Badge level="crit">Pedir ya — el stock ya está por debajo de {umbral}</Badge>;
       return (
         <div>
-          <div style={{ fontSize: 19, fontWeight: 800, color: C.text, textTransform: "capitalize" }}>{fmtConDia(cruce.fecha)}</div>
+          <div style={{ fontSize: 19, fontWeight: 600, color: C.text, textTransform: "capitalize" }}>{fmtConDia(cruce.fecha)}</div>
           <div style={{ fontSize: 12, color: C.sub, marginTop: 2 }}>dentro de {dias} días · el stock baja de {umbral} uds</div>
         </div>
       );
@@ -3901,8 +4190,8 @@ function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onG
         <Card style={{ marginBottom: 16, borderLeft: `4px solid ${COLOR_URGENCIA[det.urgencia]}` }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 14, flexWrap: "wrap" }}>
             <div>
-              <div style={{ fontSize: 20, fontWeight: 800, color: C.text }}>{det.med.nombre}</div>
-              <div style={{ fontSize: 12, color: C.sub, marginTop: 3, fontFamily: "monospace" }}>{det.med.codigoV} · {det.med.grupo === "ORAL" ? "oral" : "intravenoso / transdérmico"}</div>
+              <div style={{ fontSize: 20, fontWeight: 600, color: C.text }}>{det.med.nombre}</div>
+              <div style={{ fontSize: 12, color: C.sub, marginTop: 3, fontFamily: FONT_MONO }}>{det.med.codigoV} · {det.med.grupo === "ORAL" ? "oral" : "intravenoso / transdérmico"}</div>
             </div>
             <div style={{ display: "flex", gap: 20, flexWrap: "wrap" }}>
               <PrevDato label="Stock actual" valor={det.sinDatos ? "—" : `${Math.round(det.stockActual)} uds`} />
@@ -3914,7 +4203,7 @@ function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onG
 
         {det.enCurso.length > 0 && (
           <Card style={{ marginBottom: 16, background: C.greenBg, borderColor: C.green }}>
-            <div style={{ fontWeight: 700, color: C.green, display: "flex", gap: 8, alignItems: "center" }}>
+            <div style={{ fontWeight: 600, color: C.green, display: "flex", gap: 8, alignItems: "center" }}>
               <PackageCheck size={17} /> Ya hay pedido en curso — {det.udsEnCurso} uds pendientes de recibir
             </div>
             <ul style={{ margin: "8px 0 0", paddingLeft: 20, fontSize: 13, color: C.text }}>
@@ -3931,11 +4220,11 @@ function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onG
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 16 }}>
           <Card style={{ borderLeft: `4px solid ${C.yellow}` }}>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", color: C.yellow, fontWeight: 700, fontSize: 13, marginBottom: 8 }}><Truck size={16} /> Pedir a laboratorio</div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", color: C.yellow, fontWeight: 600, fontSize: 13, marginBottom: 8 }}><Truck size={16} /> Pedir a laboratorio</div>
             {linea(det.cruceLab, det.dLab, det.med.max)}
           </Card>
           <Card style={{ borderLeft: `4px solid ${C.red}` }}>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", color: C.red, fontWeight: 700, fontSize: 13, marginBottom: 8 }}><Siren size={16} /> Pedido urgente a COFARTE</div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", color: C.red, fontWeight: 600, fontSize: 13, marginBottom: 8 }}><Siren size={16} /> Pedido urgente a COFARTE</div>
             {linea(det.cruceCofarte, det.dCof, det.med.min)}
           </Card>
         </div>
@@ -3978,16 +4267,16 @@ function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onG
     <PrevMarco>
       {avisos.length > 0 && (
         <Card style={{ marginBottom: 14, borderLeft: `4px solid ${avisos.some((a) => a.nivel === "crit") ? C.red : C.yellow}` }}>
-          <div style={{ fontWeight: 700, color: C.text, display: "flex", gap: 8, alignItems: "center" }}>
+          <div style={{ fontWeight: 600, color: C.text, display: "flex", gap: 8, alignItems: "center" }}>
             <BellRing size={17} color={avisos.some((a) => a.nivel === "crit") ? C.red : C.yellow} />
             Hay que pedir {avisos.length} {avisos.length === 1 ? "estupefaciente" : "estupefacientes"}
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: 8, marginTop: 10 }}>
             {avisos.map((a) => (
               <div key={a.codigoV} style={{ border: `1px solid ${C.border}`, borderRadius: 10, padding: "8px 11px", background: a.nivel === "crit" ? C.redBg : C.yellowBg }}>
-                <div style={{ fontSize: 13, fontWeight: 700, color: C.text }}>{a.nombre}</div>
+                <div style={{ fontSize: 13, fontWeight: 600, color: C.text }}>{a.nombre}</div>
                 <div style={{ fontSize: 12, color: C.sub, marginTop: 2 }}>
-                  <span style={{ fontFamily: "monospace" }}>{a.codigoV}</span> · {a.accion} · {a.dias === 0 ? "hoy" : `en ${a.dias} días`} ({fmtLarga(a.fecha)})
+                  <span style={{ fontFamily: FONT_MONO }}>{a.codigoV}</span> · {a.accion} · {a.dias === 0 ? "hoy" : `en ${a.dias} días`} ({fmtLarga(a.fecha)})
                 </div>
                 <div style={{ fontSize: 11.5, color: C.sub, marginTop: 2 }}>stock {a.stock} uds · umbral {a.umbral}</div>
               </div>
@@ -4017,14 +4306,14 @@ function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onG
           }}>
             <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "flex-start" }}>
               <div>
-                <div style={{ fontWeight: 700, color: C.text, fontSize: 14, lineHeight: 1.25 }}>{p.med.nombre}</div>
-                <div style={{ fontFamily: "monospace", fontSize: 11, color: C.sub, marginTop: 3 }}>{p.med.codigoV}</div>
+                <div style={{ fontWeight: 600, color: C.text, fontSize: 14, lineHeight: 1.25 }}>{p.med.nombre}</div>
+                <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: C.sub, marginTop: 3 }}>{p.med.codigoV}</div>
               </div>
               {p.med.grupo === "ORAL" ? <Pill size={16} color={C.sub} /> : <Syringe size={16} color={C.sub} />}
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 10 }}>
               <div>
-                <div style={{ fontSize: 22, fontWeight: 800, color: C.text }}>{p.sinDatos ? "—" : Math.round(p.stockActual)}<span style={{ fontSize: 12, fontWeight: 600, color: C.sub }}> uds</span></div>
+                <div style={{ fontSize: 22, fontWeight: 600, color: C.text }}>{p.sinDatos ? "—" : Math.round(p.stockActual)}<span style={{ fontSize: 12, fontWeight: 600, color: C.sub }}> uds</span></div>
                 <div style={{ fontSize: 11, color: C.sub }}>−{p.consumoSemanal.toFixed(1)}/semana</div>
               </div>
               <Mini p={p} />
@@ -4046,18 +4335,36 @@ function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onG
 
       {sinConsumo.length > 0 && (
         <Card style={{ marginTop: 14, padding: 14 }}>
-          <div style={{ fontWeight: 700, color: C.sub, fontSize: 12.5, display: "flex", gap: 7, alignItems: "center" }}>
+          <div style={{ fontWeight: 600, color: C.sub, fontSize: 12.5, display: "flex", gap: 7, alignItems: "center" }}>
             <Info size={14} /> Sin consumo registrado — quedan fuera de la previsión ({sinConsumo.length})
           </div>
           <ul style={{ margin: "7px 0 0", paddingLeft: 20, fontSize: 12.5, color: C.text, columns: 2, columnGap: 24 }}>
             {sinConsumo.map((m) => (
-              <li key={m.codigoV} style={{ breakInside: "avoid" }}>{m.nombre} — <b style={{ fontFamily: "monospace" }}>{m.codigoV}</b></li>
+              <li key={m.codigoV} style={{ breakInside: "avoid" }}>{m.nombre} — <b style={{ fontFamily: FONT_MONO }}>{m.codigoV}</b></li>
             ))}
           </ul>
           <button style={{ ...btnGhost, marginTop: 10, fontSize: 13 }} onClick={() => { setSoloConConsumo(false); setPantalla("revision"); }}>Añadir consumos</button>
         </Card>
       )}
     </PrevMarco>
+  );
+}
+
+// Logotipo: un frasco/cápsula simple en petróleo + el nombre en la fuente de la app
+function Marca({ compacta }) {
+  return (
+    <div style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 0 }}>
+      <svg width={compacta ? 22 : 28} height={compacta ? 22 : 28} viewBox="0 0 28 28" aria-hidden style={{ flexShrink: 0 }}>
+        <rect x="0.5" y="0.5" width="27" height="27" rx="8" fill={C.accent} />
+        <rect x="8" y="6.5" width="12" height="15" rx="6" fill="none" stroke="#fff" strokeWidth="1.6" />
+        <path d="M8 14h12" stroke="#fff" strokeWidth="1.6" />
+        <rect x="8.8" y="14.8" width="10.4" height="5.9" rx="2.9" fill="#fff" opacity="0.92" />
+      </svg>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontSize: compacta ? 15 : 16, fontWeight: 600, letterSpacing: "-0.01em", lineHeight: 1.1 }}>EstupeFarma</div>
+        {!compacta && <div style={{ fontSize: 12, color: NAV_TXT, marginTop: 2 }}>Servicio de Farmacia · HUNSC</div>}
+      </div>
+    </div>
   );
 }
 
@@ -4081,9 +4388,12 @@ export default function App() {
   const [url, setUrl] = useState(resolveInitialUrl);
   const urlRef = useRef(url); urlRef.current = url;
   const sheetsApi = useMemo(() => makeApi(() => urlRef.current), []);
-  const api = useMemo(() => DATA_BACKEND === "supabase"
-    ? makeSupabaseApi({ url: ENV.VITE_SUPABASE_URL, anonKey: ENV.VITE_SUPABASE_ANON_KEY, sheetsApi })
-    : sheetsApi, [sheetsApi]);
+  const api = useMemo(() => {
+    const base = DATA_BACKEND === "supabase"
+      ? makeSupabaseApi({ url: ENV.VITE_SUPABASE_URL, anonKey: ENV.VITE_SUPABASE_ANON_KEY, sheetsApi })
+      : sheetsApi;
+    return base;
+  }, [sheetsApi]);
   const [openSettings, setOpenSettings] = useState(false);
   const [toast, setToast] = useState(null);
   const [syncing, setSyncing] = useState(false);
@@ -4201,7 +4511,9 @@ export default function App() {
   }, []);
 
   // Encola una escritura (persistida en el outbox) y la intenta enviar ya si hay conexión
-  const enqueue = async (op) => { const n = outboxAdd(op); setPendientes(n); return flush(); };
+  const enqueue = async (op) => {
+    const n = outboxAdd(op); setPendientes(n); return flush();
+  };
 
   // Alertas — cambiar estado (hecha/descartada/pendiente) y pedir desde una alerta
   const marcarAlerta = async (id, estado) => {
@@ -4498,62 +4810,86 @@ export default function App() {
     <div style={{ display: "flex", flexDirection: isMobile ? "column" : "row", height: "100vh", fontFamily: FONT_APP, background: C.bg, color: C.text }}>
       {/* BARRA SUPERIOR (solo móvil) */}
       {isMobile && (
-        <header style={{ ...dotPattern, color: "#fff", display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", flexShrink: 0 }}>
-          <button onClick={() => setMenuOpen(true)} aria-label="Abrir menú" style={{ background: "transparent", border: "none", color: "#fff", cursor: "pointer", padding: 6, display: "inline-flex" }}><Menu size={22} /></button>
-          <div style={{ fontSize: 15, fontWeight: 800 }}>EstupeFarma</div>
-          {alertasPend > 0 && <span style={{ background: C.accent, borderRadius: 999, fontSize: 11, padding: "1px 8px" }}>{alertasPend}</span>}
-          <button onClick={() => setOpenSettings(true)} aria-label="Ajustes" style={{ marginLeft: "auto", background: "transparent", border: "none", color: "#fff", cursor: "pointer", padding: 6, display: "inline-flex" }}>{connected ? <Cloud size={18} /> : <CloudOff size={18} />}</button>
+        <header style={{ ...dotPattern, color: "#fff", display: "flex", alignItems: "center", gap: 10, padding: "8px 12px", flexShrink: 0 }}>
+          <button onClick={() => setMenuOpen(true)} aria-label="Abrir menú" style={{ ...iconBtn, color: "#fff" }}><Menu size={20} /></button>
+          <Marca compacta />
+          {alertasPend > 0 && <span style={{ background: C.accent, color: "#fff", borderRadius: 6, fontSize: 11, fontWeight: 500, padding: "1px 7px", fontFamily: FONT_MONO }}>{alertasPend}</span>}
+          <button onClick={() => setOpenSettings(true)} aria-label="Ajustes" style={{ ...iconBtn, marginLeft: "auto", color: "#fff" }}>{connected ? <Cloud size={18} /> : <CloudOff size={18} />}</button>
         </header>
       )}
 
-      {/* Fondo oscuro del menú (móvil) */}
-      {isMobile && menuOpen && <div onClick={() => setMenuOpen(false)} style={{ position: "fixed", inset: 0, background: "rgba(15,15,40,0.45)", zIndex: 40 }} />}
+      {/* Fondo del menú (móvil) */}
+      <AnimatePresence>
+        {isMobile && menuOpen && <motion.div key="velo" onClick={() => setMenuOpen(false)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }} style={{ position: "fixed", inset: 0, background: "rgba(24,24,27,0.28)", zIndex: 40 }} />}
+      </AnimatePresence>
 
-      {/* SIDEBAR (estática en PC, off-canvas en móvil) */}
+      {/* MENÚ LATERAL (fijo en PC, deslizante en móvil) */}
+      <AnimatePresence initial={false}>
       {(!isMobile || menuOpen) && (
-      <aside style={{ ...dotPattern, width: 240, color: "#fff", display: "flex", flexDirection: "column", flexShrink: 0,
-        ...(isMobile ? { position: "fixed", top: 0, left: 0, height: "100%", zIndex: 41, boxShadow: "4px 0 24px rgba(0,0,0,0.35)", maxWidth: "82vw" } : {}) }}>
-        <div style={{ padding: "22px 20px 16px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-          <div>
-            <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: -0.3 }}>Gestor de Estupefacientes</div>
-            <div style={{ fontSize: 11, opacity: 0.7, marginTop: 3 }}>Servicio de Farmacia · HUNSC</div>
-          </div>
-          {isMobile && <button onClick={() => setMenuOpen(false)} aria-label="Cerrar menú" style={{ background: "transparent", border: "none", color: "#fff", cursor: "pointer", padding: 4, display: "inline-flex" }}><X size={20} /></button>}
+      <motion.aside key="menu"
+        initial={isMobile ? { transform: "translateX(-100%)" } : false}
+        animate={{ transform: "translateX(0%)" }}
+        exit={isMobile ? { transform: "translateX(-100%)", transition: { duration: 0.2, ease: EASE } } : undefined}
+        transition={{ duration: 0.36, ease: EASE_DRAWER }}
+        style={{ width: 248, ...dotPattern, color: "#fff", display: "flex", flexDirection: "column", flexShrink: 0,
+        ...(isMobile ? { position: "fixed", top: 0, left: 0, height: "100%", zIndex: 41, boxShadow: "8px 0 32px rgba(17,17,17,0.12)", maxWidth: "82vw" } : {}) }}>
+        <div style={{ padding: "18px 16px 14px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <Marca />
+          {isMobile && <button onClick={() => setMenuOpen(false)} aria-label="Cerrar menú" style={{ ...iconBtn, color: "#fff" }}><X size={18} /></button>}
         </div>
-        <nav style={{ flex: 1, padding: "6px 12px", overflowY: "auto" }}>
-          {NAV.map(([id, label, Icon]) => (
-            <button key={id} onClick={() => { setView(id); setMenuOpen(false); }} style={{
-              width: "100%", display: "flex", gap: 11, alignItems: "center", padding: "10px 12px", marginBottom: 4,
-              borderRadius: 10, border: "none", cursor: "pointer", fontSize: 14, fontWeight: 600, textAlign: "left",
-              background: view === id ? "rgba(255,255,255,0.14)" : "transparent", color: view === id ? "#fff" : "rgba(255,255,255,0.72)",
-            }}>
-              <Icon size={17} /> {label}
-              {id === "inicio" && resumenAlertas && resumenAlertas.criticas > 0 && <span style={{ marginLeft: "auto", background: C.red, borderRadius: 999, fontSize: 11, padding: "1px 7px" }}>{resumenAlertas.criticas}</span>}
-              {id === "alertas" && alertasPend > 0 && <span style={{ marginLeft: "auto", background: C.accent, borderRadius: 999, fontSize: 11, padding: "1px 7px" }}>{alertasPend}</span>}
-            </button>
-          ))}
+        <nav style={{ flex: 1, padding: "4px 10px", overflowY: "auto" }}>
+          {NAV.map(([id, label, Icon], i) => {
+            const on = view === id;
+            const grupoNuevo = id === "prevision" || id === "pedidos" || id === "configuracion";
+            return (
+              <React.Fragment key={id}>
+                {grupoNuevo && <div style={{ height: 1, background: NAV_LINE, margin: "10px 8px" }} />}
+                <button className={"ef-nav-osc" + (on ? " ef-nav--on" : "")} onClick={() => { setView(id); setMenuOpen(false); }} aria-current={on ? "page" : undefined} style={{
+                  position: "relative", width: "100%", display: "flex", gap: 10, alignItems: "center", height: 36, padding: "0 10px", marginBottom: 2,
+                  borderRadius: 8, border: "none", cursor: "pointer", fontSize: 14, fontWeight: on ? 500 : 400, textAlign: "left",
+                  background: "transparent", color: on ? "#fff" : NAV_TXT,
+                }}>
+                  {on && <motion.span layoutId="nav-activo" transition={{ type: "spring", duration: 0.4, bounce: 0.12 }}
+                    style={{ position: "absolute", inset: 0, borderRadius: 8, background: "rgba(255,255,255,0.14)", boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06)" }} />}
+                  {on && <motion.span layoutId="nav-barra" transition={{ type: "spring", duration: 0.4, bounce: 0.12 }}
+                    style={{ position: "absolute", left: -10, top: 9, bottom: 9, width: 3, borderRadius: 3, background: "#A5B4FC" }} />}
+                  <Icon size={17} strokeWidth={1.75} style={{ position: "relative", color: on ? "#fff" : NAV_TXT, flexShrink: 0 }} />
+                  <span style={{ position: "relative", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span>
+                  {id === "inicio" && resumenAlertas && resumenAlertas.criticas > 0 && <span style={{ position: "relative", marginLeft: "auto", background: C.red, color: "#fff", borderRadius: 6, fontSize: 11, fontWeight: 500, padding: "1px 7px", fontFamily: FONT_MONO }}>{resumenAlertas.criticas}</span>}
+                  {id === "alertas" && alertasPend > 0 && <span style={{ position: "relative", marginLeft: "auto", background: C.accent, color: "#fff", borderRadius: 6, fontSize: 11, fontWeight: 500, padding: "1px 7px", fontFamily: FONT_MONO }}>{alertasPend}</span>}
+                </button>
+              </React.Fragment>
+            );
+          })}
         </nav>
-        <div style={{ padding: 14, borderTop: "1px solid rgba(255,255,255,0.12)" }}>
-          <button onClick={() => setOpenSettings(true)} style={{ width: "100%", display: "flex", gap: 8, alignItems: "center", justifyContent: "center", padding: "9px", borderRadius: 10, border: "1px solid rgba(255,255,255,0.2)", background: "transparent", color: "#fff", cursor: "pointer", fontSize: 13, fontWeight: 600 }}>
-            {connected ? <Cloud size={15} /> : <CloudOff size={15} />} {DATA_BACKEND === "supabase" ? (connected ? "Base de datos conectada" : "Sin base de datos") : (connected ? "Sheets conectado" : "Configurar Sheets")}
+        <div style={{ padding: 12, borderTop: `1px solid ${NAV_LINE}` }}>
+          <button onClick={() => setOpenSettings(true)} className="ef-nav-osc" style={{ width: "100%", display: "flex", gap: 10, alignItems: "center", height: 40, padding: "0 10px", borderRadius: 8, border: `1px solid rgba(255,255,255,0.2)`, background: "transparent", color: "#fff", cursor: "pointer", fontSize: 13, textAlign: "left" }}>
+            <span aria-hidden style={{ width: 8, height: 8, borderRadius: 999, background: connected ? C.green : C.yellow, boxShadow: `0 0 0 3px ${connected ? "rgba(22,163,74,0.25)" : "rgba(202,138,4,0.25)"}`, flexShrink: 0, marginLeft: 4 }} />
+            <span style={{ flex: 1 }}>{DATA_BACKEND === "supabase" ? (connected ? "Base de datos conectada" : "Sin base de datos") : (connected ? "Sheets conectado" : "Configurar Sheets")}</span>
+            {connected ? <Cloud size={15} color={NAV_TXT} /> : <CloudOff size={15} color={NAV_TXT} />}
           </button>
           {pendientes > 0 && (
-            <div style={{ marginTop: 8, fontSize: 11, color: "#FCD34D", textAlign: "center", display: "flex", gap: 5, alignItems: "center", justifyContent: "center" }}>
+            <div style={{ marginTop: 6, fontSize: 12, color: "#FCD34D", display: "flex", gap: 6, alignItems: "center", padding: "0 10px" }}>
               <RefreshCw size={12} /> {pendientes} cambio{pendientes > 1 ? "s" : ""} sin sincronizar
             </div>
           )}
         </div>
-      </aside>
+      </motion.aside>
       )}
+      </AnimatePresence>
 
       {/* CONTENIDO */}
-      <main style={{ flex: 1, overflowY: "auto", padding: isMobile ? "16px 14px" : "26px 30px", minWidth: 0 }}>
+      <main style={{ flex: 1, overflowY: "auto", padding: isMobile ? "16px 14px 40px" : "28px 32px 56px", minWidth: 0 }}>
+       <div style={{ maxWidth: 1480, margin: "0 auto" }}>
         {!connected && (
           <div style={{ background: C.yellowBg, border: `1px solid ${C.yellow}`, color: "#854d0e", borderRadius: 12, padding: "10px 14px", marginBottom: 18, fontSize: 13, display: "flex", gap: 8, alignItems: "center" }}>
             <CloudOff size={16} /> Modo local: los datos se guardan en este equipo y se sincronizarán con {BACKEND_NOMBRE} cuando haya conexión.
           </div>
         )}
-        {view === "inicio" && <Inicio inventarios={inventarios} incidencias={incidencias} alertas={alertas} resumenAlertas={resumenAlertas} medByV={medByV} config={config} goTo={setView} avisosPrevision={avisosPrevision} hayConsumos={consumos.length > 0} />}
+        {/* Cambio de pantalla: la nueva entra al instante con un fundido corto (sin esperar a
+            una animación de salida, para que la navegación nunca dependa de un fotograma) */}
+        <motion.div key={view} initial={{ opacity: 0, transform: "translateY(8px)" }} animate={{ opacity: 1, transform: "translateY(0px)" }} transition={{ duration: 0.32, ease: EASE }}>
+        {view === "inicio" && <Inicio pedidos={pedidos} inventarios={inventarios} incidencias={incidencias} alertas={alertas} resumenAlertas={resumenAlertas} medByV={medByV} config={config} goTo={setView} avisosPrevision={avisosPrevision} hayConsumos={consumos.length > 0} />}
         {view === "inventario" && <InventarioSemanal onSaved={guardarInventario} avisos={avisosRepo} meds={meds} medByV={medByV} config={config} inventarios={inventarios} inicioFecha={invInicio && invInicio.fecha} inicioGrupo={invInicio && invInicio.grupo} onConsumidoInicio={() => setInvInicio(null)} pedidos={pedidos} onIrAPedidos={() => setView("pedidos")} />}
         {view === "anteriores" && <InventariosAnteriores inventarios={inventarios} config={config} medByV={medByV} pedidos={pedidos} onEdit={guardarEdicionInventario} onCrearIncidencia={crearIncidenciaDesdeDescuadre} onCompletar={completarInventario} onToggleCuadre={marcarCuadre} onIrAPedidos={() => setView("pedidos")} />}
         {view === "prevision" && <Prevision inventarios={inventarios} pedidos={pedidos} consumosGuardados={consumos} onGuardarConsumos={guardarConsumos} />}
@@ -4563,6 +4899,8 @@ export default function App() {
         {view === "caducados" && <Caducados caducados={caducados} onCreate={crearCaducado} meds={meds} cnMap={cnMap} declaraciones={declaraciones} onNuevaDeclaracion={nuevaDeclaracion} />}
         {view === "incidencias" && <Incidencias incidencias={incidencias} onCreate={crearIncidencia} onUpdate={actualizarIncidencia} prefill={incPrefill} clearPrefill={() => setIncPrefill(null)} meds={meds} />}
         {view === "configuracion" && <ConfiguracionView config={config} onSave={guardarConfig} cnCatalogo={cnCatalogo} meds={meds} onSaveCn={guardarCnCatalogo} onSaveNiveles={guardarNiveles} />}
+        </motion.div>
+       </div>
       </main>
 
       {/* AJUSTES */}
@@ -4571,22 +4909,28 @@ export default function App() {
         <p style={{ fontSize: 13, color: C.sub, marginTop: 0 }}>Pega la URL del <b>Web App</b> generada al desplegar el Apps Script (<code>Code.gs</code>). Se guarda en este equipo, así que <b>no hay que volver a introducirla</b>. Cada funcionalidad se guarda en su propia pestaña del Google Sheets.</p>
         <Field label="URL del Web App (…/exec)"><input style={inputStyle} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://script.google.com/macros/s/…/exec" /></Field>
         <div style={{ marginTop: 12, fontSize: 12, color: C.sub }}>Estado: {connected ? <Badge level="ok">Conectado</Badge> : <Badge level="warn">Modo local</Badge>} {syncing && "· sincronizando…"} {pendientes > 0 && <Badge level="warn">{pendientes} sin sincronizar</Badge>}</div>
-        {DATA_BACKEND === "supabase" && <div style={{ marginTop: 12, background: "#EEF0FF", borderRadius: 10, padding: 12, fontSize: 12, color: C.text }}>
+        {DATA_BACKEND === "supabase" && <div style={{ marginTop: 12, background: C.accentTint, borderRadius: 10, padding: 12, fontSize: 12, color: C.text }}>
           Los datos se guardan en <b>Supabase</b>. Esta URL de Apps Script solo se usa para leer el Sheet compartido de pedidos (sincronización automática y botón «Sincronizar ahora»).
           {rechazadasRead().length > 0 && <div style={{ marginTop: 8, color: C.red, fontWeight: 600 }}>{rechazadasRead().length} cambio(s) rechazados por la base de datos guardados en este equipo para revisión.</div>}
         </div>}
-        <div style={{ marginTop: 16, background: "#F3F4F6", borderRadius: 10, padding: 12, fontSize: 12, color: C.text }}>
+        <div style={{ marginTop: 16, background: C.raised, borderRadius: 10, padding: 12, fontSize: 12, color: C.text }}>
           Pestañas: <b>Inventarios, Pedidos, Caducados, Incidencias, Cruces, Catalogo</b>. Ninguna almacena nombres de paciente. Si defines <code>VITE_APPS_SCRIPT_URL</code> en Vercel, la URL viene ya configurada por defecto.
         </div>
       </Drawer>
 
-      {toast && (
-        <div style={{ position: "fixed", bottom: 22, left: "50%", transform: "translateX(-50%)", zIndex: 60,
-          background: toast.tone === "crit" ? C.red : toast.tone === "warn" ? C.yellow : C.indigo, color: "#fff",
-          padding: "11px 18px", borderRadius: 12, fontSize: 14, fontWeight: 600, boxShadow: "0 8px 24px rgba(0,0,0,0.25)" }}>
-          {toast.msg}
-        </div>
-      )}
+      <div style={{ position: "fixed", bottom: 20, left: 0, right: 0, display: "flex", justifyContent: "center", pointerEvents: "none", zIndex: 60 }}>
+        <AnimatePresence>
+          {toast && (
+            <motion.div key={toast.msg + toast.tone} role="status"
+              initial={{ opacity: 0, transform: "translateY(12px) scale(0.98)" }} animate={{ opacity: 1, transform: "translateY(0px) scale(1)" }}
+              exit={{ opacity: 0, transform: "translateY(6px) scale(0.98)", transition: { duration: 0.16 } }} transition={{ duration: 0.3, ease: EASE }}
+              style={{ display: "flex", gap: 10, alignItems: "center", background: toast.tone === "crit" ? C.red : toast.tone === "warn" ? C.yellow : C.indigo, color: "#fff", padding: "10px 14px", borderRadius: 10, fontSize: 13.5, fontWeight: 500, boxShadow: "0 12px 32px rgba(17,17,17,0.22)", maxWidth: "calc(100vw - 32px)" }}>
+              <span aria-hidden style={{ width: 8, height: 8, borderRadius: 999, flexShrink: 0, background: toast.tone === "crit" || toast.tone === "warn" ? "#fff" : "#A5B4FC" }} />
+              {toast.msg}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
     </div>
   );
 }

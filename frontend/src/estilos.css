@@ -1,0 +1,92 @@
+/* =============================================================================
+   EstupeFarma — rediseño visual (estilos globales)
+   Lo que no se puede hacer con estilos en línea: fuentes, estados :hover/:active/
+   :focus-visible, curvas de movimiento, barras de scroll y «reducir movimiento».
+   Grafito claro + acento azul petróleo. Una sola curva de movimiento.
+============================================================================= */
+:root {
+  --ef-bg: #f5f6fa;
+  --ef-card: #ffffff;
+  --ef-raised: #f4f4f5;
+  --ef-line: #e7e7e9;
+  --ef-text: #1f2937;
+  --ef-sub: #57575e;
+  --ef-muted: #737379;
+  --ef-accent: #6366f1;
+  --ef-accent-ink: #4f46e5;
+  --ef-accent-tint: #e0e7ff;
+  --ef-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ef-font: "Geist Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --ef-mono: "Geist Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+html, body { background: var(--ef-bg); }
+body {
+  font-family: var(--ef-font);
+  color: var(--ef-text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "tnum" 1;
+}
+input, select, textarea, button { font-family: inherit; }
+code, kbd, samp { font-family: var(--ef-mono); font-size: 0.92em; }
+
+/* Respuesta al pulsar: cualquier botón se hunde un poco */
+button { transition: transform 140ms var(--ef-ease), background-color 160ms var(--ef-ease), border-color 160ms var(--ef-ease), color 160ms var(--ef-ease), box-shadow 160ms var(--ef-ease), opacity 160ms var(--ef-ease); }
+button:not(:disabled):active { transform: scale(0.97); }
+button:disabled { cursor: not-allowed; }
+
+/* Foco visible solo con teclado */
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--ef-accent); outline-offset: 2px; border-radius: 6px; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; border-color: var(--ef-accent) !important; box-shadow: 0 0 0 3px var(--ef-accent-tint); }
+input, select, textarea { transition: border-color 160ms var(--ef-ease), box-shadow 160ms var(--ef-ease); }
+
+/* Hover solo con ratón (en táctil el hover se queda pegado) */
+@media (hover: hover) and (pointer: fine) {
+  .ef-nav:hover:not(.ef-nav--on) { background: rgba(23, 23, 23, 0.04) !important; color: var(--ef-text) !important; }
+  .ef-row:hover > td { background-color: rgba(99, 102, 241, 0.04); }
+  .ef-lift { transition: transform 200ms var(--ef-ease), box-shadow 200ms var(--ef-ease), border-color 200ms var(--ef-ease); }
+  .ef-lift:hover { border-color: #d9d9dd !important; box-shadow: 0 6px 20px rgba(17, 17, 17, 0.06); }
+}
+tbody td { transition: background-color 160ms var(--ef-ease); }
+
+/* Entrada del contenido: sube 8px y aparece, con un escalonado corto */
+@keyframes ef-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.ef-in { animation: ef-in 420ms var(--ef-ease) both; }
+.ef-in-1 { animation-delay: 40ms; }
+.ef-in-2 { animation-delay: 90ms; }
+.ef-in-3 { animation-delay: 130ms; }
+.ef-in-4 { animation-delay: 160ms; }
+.ef-in-5 { animation-delay: 190ms; }
+
+/* Barras que crecen desde la izquierda (lista de stock, flujo de pedidos) */
+@keyframes ef-grow { from { transform: scaleX(0.001); } to { transform: scaleX(1); } }
+.ef-grow { transform-origin: left center; animation: ef-grow 700ms var(--ef-ease) both; }
+
+/* Barras de scroll finas y neutras */
+* { scrollbar-width: thin; scrollbar-color: #d4d4d8 transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #d4d4d8; border-radius: 999px; border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* Recharts: sin contorno al hacer clic en la gráfica */
+.recharts-wrapper, .recharts-surface { outline: none; }
+
+/* Reducir movimiento: solo fundidos */
+@media (prefers-reduced-motion: reduce) {
+  .ef-in { animation: ef-fade 200ms ease both; animation-delay: 0ms !important; }
+  .ef-grow { animation: ef-fade 200ms ease both; }
+  button:not(:disabled):active { transform: none; }
+}
+@keyframes ef-fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* Inicio: gráfica principal (2/3) + lista de stock (1/3); se apila en pantallas estrechas */
+.ef-hero { display: grid; grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); gap: 16px; }
+@media (max-width: 1100px) { .ef-hero { grid-template-columns: minmax(0, 1fr); } }
+
+/* Menú lateral oscuro (índigo con puntos): hover claro */
+@media (hover: hover) and (pointer: fine) {
+  .ef-nav-osc:hover:not(.ef-nav--on) { background: rgba(255, 255, 255, 0.08) !important; color: #fff !important; }
+}
+.ef-nav-osc:focus-visible { outline-color: #a5b4fc; }
