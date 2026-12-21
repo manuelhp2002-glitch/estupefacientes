@@ -1363,7 +1363,7 @@ function ContenidoCuadre({ fila, columna, onToggle }) {
   );
 }
 
-function InventariosAnteriores({ inventarios, config, medByV, pedidos, onEdit, onCrearIncidencia, onCompletar, onToggleCuadre }) {
+function InventariosAnteriores({ inventarios, config, medByV, pedidos, onEdit, onCrearIncidencia, onCompletar, onToggleCuadre, onIrAPedidos }) {
   const [grupo, setGrupo] = useState("ORAL");
   const fechas = useMemo(() => [...new Set(inventarios.filter((r) => r.grupo === grupo).map((r) => r.fecha))].sort().reverse(), [inventarios, grupo]);
   const [sel, setSel] = useState(fechas[0] || "");
@@ -1379,6 +1379,15 @@ function InventariosAnteriores({ inventarios, config, medByV, pedidos, onEdit, o
   const descPorFecha = (f) => inventarios.filter((r) => r.fecha === f && r.grupo === grupo && hayDescuadre(r)).length;
   const medsG = Object.values(medByV || {}).filter((m) => m.grupo === grupo);
   const estadoSel = filas.length ? estadoInventario(filas, medsG) : null;
+
+  // F18 (ampliado) — pedidos «en curso» a la FECHA DE ESTE INVENTARIO, por Código V. Solo lectura.
+  const enCursoPorV = useMemo(() => {
+    const m = {};
+    if (!sel) return m;
+    filas.forEach((r) => { if (r.codigoV && !m[r.codigoV]) m[r.codigoV] = pedidosEnCursoA(r.codigoV, pedidos, sel, { extraerCodigoV, toDate }); });
+    return m;
+    // eslint-disable-next-line
+  }, [pedidos, sel, grupo, inventarios]);
 
   // F19 — movimientos para cuadrar este inventario (solo en lectura, no en edición)
   const [verCuadre, setVerCuadre] = useState(false);
@@ -1527,7 +1536,24 @@ function InventariosAnteriores({ inventarios, config, medByV, pedidos, onEdit, o
                         </>)}
                         <td style={td}>{badgeCuadre(hayRD, dRD, nRD, "rd")}</td>
                         <td style={td}>{badgeCuadre(hayDM, dDM, nDM, "dm")}</td>
-                        <td style={td}>{sl ? <Badge level={sl.level}>{sl.txt}</Badge> : "—"}</td>
+                        <td style={td}>{(() => {
+                          if (!sl) return "—";
+                          const ec = enCursoPorV[r.codigoV] || [];
+                          const res = resumenPedidoEnCurso(ec, sel, sl.level);
+                          const alerta = sl.level === "warn" || sl.level === "crit";
+                          return (
+                            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                              <Badge level={sl.level}>{sl.txt}</Badge>
+                              {!editando && alerta && res.n > 0 && (
+                                <Popover ariaLabel={`Pedido en curso de ${r.nombre}`} triggerTitle="Ver pedido en curso"
+                                  triggerStyle={chipPedidoStyle(res.retrasado)}
+                                  triggerContent={<><Truck size={12} /> {textoChipPedido(res)}</>}>
+                                  <ContenidoPedidoEnCurso nombre={r.nombre} codigoV={r.codigoV} fechaRef={sel} lista={ec} resumen={res} nivel={sl.level} onIr={onIrAPedidos} />
+                                </Popover>
+                              )}
+                            </div>
+                          );
+                        })()}</td>
                         {!editando && <td style={td}>
                           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                             {hayRD && dRD !== 0 && <button style={microBtn} onClick={() => incidenciaDesde(r, "Real−D07", "ATHOS SADE", dRD)}><AlertTriangle size={12} /> Real−D07</button>}
@@ -4455,7 +4481,7 @@ export default function App() {
         )}
         {view === "inicio" && <Inicio inventarios={inventarios} incidencias={incidencias} alertas={alertas} resumenAlertas={resumenAlertas} medByV={medByV} config={config} goTo={setView} avisosPrevision={avisosPrevision} hayConsumos={consumos.length > 0} />}
         {view === "inventario" && <InventarioSemanal onSaved={guardarInventario} avisos={avisosRepo} meds={meds} medByV={medByV} config={config} inventarios={inventarios} inicioFecha={invInicio && invInicio.fecha} inicioGrupo={invInicio && invInicio.grupo} onConsumidoInicio={() => setInvInicio(null)} pedidos={pedidos} onIrAPedidos={() => setView("pedidos")} />}
-        {view === "anteriores" && <InventariosAnteriores inventarios={inventarios} config={config} medByV={medByV} pedidos={pedidos} onEdit={guardarEdicionInventario} onCrearIncidencia={crearIncidenciaDesdeDescuadre} onCompletar={completarInventario} onToggleCuadre={marcarCuadre} />}
+        {view === "anteriores" && <InventariosAnteriores inventarios={inventarios} config={config} medByV={medByV} pedidos={pedidos} onEdit={guardarEdicionInventario} onCrearIncidencia={crearIncidenciaDesdeDescuadre} onCompletar={completarInventario} onToggleCuadre={marcarCuadre} onIrAPedidos={() => setView("pedidos")} />}
         {view === "prevision" && <Prevision inventarios={inventarios} pedidos={pedidos} consumosGuardados={consumos} onGuardarConsumos={guardarConsumos} />}
         {view === "detector" && <DetectorAlertas onResumen={registrarResumenAlertas} onGuardarCruce={guardarCruce} sheetsConnected={connected} onNombrePaciente={() => notify("⚠️ Posible nombre de paciente detectado y excluido del procesamiento", "crit")} medByV={medByV} />}
         {view === "alertas" && <AlertasView alertas={alertas} onEstado={marcarAlerta} onPedir={pedirDesdeAlerta} />}
