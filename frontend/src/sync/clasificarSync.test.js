@@ -15,6 +15,7 @@ function toDate(value) {
   return isNaN(d.getTime()) ? null : d;
 }
 function estadoPedido(p) {
+  if (p.anulado) return "Anulado";
   if (p.noServido) return "No servido";
   if (p.fechaEntrada) {
     if ((Number(p.udsRecibidas) < Number(p.udsPedidas)) || (p.incidencias && p.incidencias.trim())) return "Incidencia";
@@ -56,10 +57,12 @@ describe("clasificarCambiosSync — pedidos nuevos", () => {
     expect(r.revisarFilas).toHaveLength(1);
   });
 
-  it("fila con problemas (CN desconocido, fecha ilegible) → revisarFilas", () => {
+  it("fecha ilegible → revisarFilas; CN desconocido → se añade con aviso (F22)", () => {
     const r = clasificar([fila({ vale: "HA1", cn: "999" }), fila({ vale: "HA2", fp: "ayer" })], []);
-    expect(r.autoAdd).toHaveLength(0);
-    expect(r.revisarFilas).toHaveLength(2);
+    expect(r.revisarFilas).toHaveLength(1);
+    expect(r.revisarFilas[0].vale).toBe("HA2");
+    expect(r.autoAdd).toHaveLength(1);
+    expect(r.autoAdd[0].syncFaltan).toBe("cn");
   });
 });
 
@@ -114,10 +117,12 @@ describe("clasificarCambiosSync — recepciones", () => {
     expect(r.revisarPedido).toHaveLength(1);
   });
 
-  it("vale nulo en el Sheet para un pedido Pendiente → revisarPedido", () => {
+  it("vale nulo en el Sheet para un pedido Pendiente → se anula solo (F22)", () => {
     const r = clasificar([fila({ inc: "NULO" })], [pedidoApp()]);
-    expect(r.autoUpd).toHaveLength(0);
-    expect(r.revisarPedido).toHaveLength(1);
+    expect(r.autoUpd).toHaveLength(1);
+    expect(r.autoUpd[0].row.anulado).toBe(true);
+    expect(r.autoUpd[0].row.estado).toBe("No servido"); // en la BD
+    expect(r.revisarPedido).toHaveLength(0);
   });
 });
 

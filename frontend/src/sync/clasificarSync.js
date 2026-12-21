@@ -3,7 +3,9 @@
 // Parte del plan que ya calcula planSincronizacion() (no lo cambia) y decide qué se
 // aplica solo y qué necesita a una persona:
 //   - autoAdd       pedidos nuevos del Sheet (sin problemas) → se añaden solos
-//   - autoUpd       «recepciones limpias» de pedidos Pendientes → se actualizan solas
+//   - autoUpd       se actualizan solas: «recepciones limpias» y «cancelaciones
+//                   limpias» de pedidos Pendientes, y datos que el Sheet completa
+//                   (huecos vacíos en la app) o el aviso de datos que faltan
 //   - revisarPedido cualquier otro cambio en un pedido existente → aviso en el pedido
 //   - revisarFilas  filas con problemas (plan.rev) → aviso general en F4
 // `estadoPedido` y `toDate` se INYECTAN (única fuente de verdad en el monolito).
@@ -56,8 +58,8 @@ function esRecepcionLimpia(u, actual, hoyK, deps) {
   // 3) Recibidas = pedidas
   if (esVacio(row.udsRecibidas) || esVacio(row.udsPedidas)) return false;
   if (Number(row.udsRecibidas) !== Number(row.udsPedidas)) return false;
-  // 4) Sin incidencias ni nulo / no servido
-  if (row.noServido) return false;
+  // 4) Sin incidencias ni nulo / no servido / anulado
+  if (row.noServido || row.anulado) return false;
   if (String(row.incidencias == null ? "" : row.incidencias).trim()) return false;
   // 5) fechaEntrada válida, no anterior a fechaPedido y no futura
   const fe = deps.toDate(row.fechaEntrada), fp = deps.toDate(row.fechaPedido);
@@ -66,6 +68,19 @@ function esRecepcionLimpia(u, actual, hoyK, deps) {
   if (hoyK != null && claveDia(fe) > hoyK) return false;
   // El estado resultante tiene que ser «Recibido»
   return deps.estadoPedido(row) === "Recibido";
+}
+
+// ¿Es una «cancelación limpia»? El pedido sigue Pendiente en la app y el Sheet dice
+// que se anuló o que no se sirve: solo cambian noServido/anulado/incidencias.
+const CAMPOS_CANCELACION = ["noServido", "anulado", "incidencias"];
+function esCancelacionLimpia(u, actual, deps) {
+  if (!actual) return false;
+  if (deps.estadoPedido(actual) !== "Pendiente") return false;
+  const row = u.row || {};
+  if (!row.noServido) return false;
+  if (!esVacio(row.fechaEntrada)) return false;
+  const campos = (u.cambios || []).map((c) => c.campo).filter((c) => c !== "estado");
+  return campos.length > 0 && campos.every((c) => CAMPOS_CANCELACION.indexOf(c) >= 0);
 }
 
 // clasificarCambiosSync(plan, pedidosApp, hoy, { estadoPedido, toDate })
@@ -93,7 +108,11 @@ export function clasificarCambiosSync(plan, pedidosApp, hoy, deps) {
   const autoUpd = [], revisarPedido = [];
   (plan.upd || []).forEach((u) => {
     const actual = porId[String(u.id)];
-    if (esRecepcionLimpia(u, actual, hoyK, deps)) { autoUpd.push(u); return; }
+    // Los huecos que el Sheet rellena (relleno:true) nunca pisan nada: se aplican solos.
+    // Lo demás se evalúa como recepción o cancelación limpia.
+    const resto = (u.cambios || []).filter((c) => !c.relleno && c.campo !== "estado");
+    const sinRellenos = { ...u, cambios: (u.cambios || []).filter((c) => !c.relleno) };
+    if (!resto.length || esRecepcionLimpia(sinRellenos, actual, hoyK, deps) || esCancelacionLimpia(sinRellenos, actual, deps)) { autoUpd.push(u); return; }
     const huella = huellaCambios(u.cambios);
     if (actual && actual.syncIgnorado === huella) return; // «Mantener lo de la app» ya decidido
     revisarPedido.push({ id: u.id, vale: u.vale, cambios: u.cambios, row: u.row, huella });
