@@ -6,7 +6,7 @@ import { clasificarCambiosSync, idPedidoDesdeVale } from "./sync/clasificarSync.
 import { makeSupabaseApi } from "./api/supabaseApi.js";
 import { nombreSinCodigoV, numeroAlbaran, filtrarParaAlbaran } from "./albaran/albaran.js";
 import { invRowId, tieneValor, soloEnteroNoNeg, estadoInventario, nivelEstado, borradorKey } from "./inventario/inventarioRapido.js";
-import { pedidosEnCursoA, resumenPedidoEnCurso } from "./inventario/pedidoEnCurso.js";
+import { pedidosEnCursoA, resumenPedidoEnCurso, DIAS_RETRASO_PEDIDO } from "./inventario/pedidoEnCurso.js";
 import { accionesCuadre, fraseAccion, resumenCuadre, ORDEN_TIPO } from "./inventario/comoCuadrar.js";
 import {
   Home, ClipboardList, History, ShieldAlert, PackageSearch, CalendarX,
@@ -690,6 +690,40 @@ const grupoTxtCorto = (g) => g === "IV" ? "INTRAVENOSOS" : "ORALES";
    (foco dentro), devuelve el foco al disparador, entra con opacidad+escala, y usa
    un portal para no recortarse en tablas con scroll horizontal.
 =========================================================================== */
+// Fuente de la app. El popover se monta en un portal (fuera del contenedor raíz), así
+// que la declara él mismo para no caer en la fuente por defecto del navegador.
+const FONT_APP = "'Segoe UI', system-ui, sans-serif";
+const MESES_CORTOS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const fmtDiaMes = (v) => { const d = toDate(v); return d ? `${d.getDate()} ${MESES_CORTOS[d.getMonth()]}` : "—"; };
+
+// Piezas comunes de los popovers (F18/F19/F21): cabecera, filas etiquetadas, avisos y botón
+function PopHeader({ titulo, sub }) {
+  return (
+    <div style={{ paddingRight: 28, marginBottom: 12 }}>
+      <div style={{ fontSize: 14, fontWeight: 600, color: C.text, lineHeight: 1.35 }}>{titulo}</div>
+      {sub && <div style={{ fontSize: 12, color: C.sub, marginTop: 2, lineHeight: 1.4 }}>{sub}</div>}
+    </div>
+  );
+}
+function PopDato({ etq, children, mono }) {
+  return (
+    <>
+      <dt style={{ color: C.sub, margin: 0 }}>{etq}</dt>
+      <dd style={{ margin: 0, color: C.text, fontWeight: 500, minWidth: 0, overflowWrap: "anywhere", ...(mono ? { fontFamily: "ui-monospace, 'Cascadia Mono', Consolas, monospace", fontSize: 11.5, fontWeight: 400 } : {}) }}>{children}</dd>
+    </>
+  );
+}
+function PopAviso({ tono = "red", children }) {
+  const col = tono === "red" ? { bg: C.redBg, fg: C.red } : { bg: C.yellowBg, fg: "#854d0e" };
+  return (
+    <div style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 12, background: col.bg, color: col.fg, borderRadius: 8, padding: "8px 10px", fontSize: 12, lineHeight: 1.45 }}>
+      <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 1 }} /><div>{children}</div>
+    </div>
+  );
+}
+const popBtnSec = { display: "inline-flex", gap: 6, alignItems: "center", justifyContent: "center", height: 34, padding: "0 12px", borderRadius: 8, border: `1px solid ${C.border}`, background: "#fff", color: C.accent, fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" };
+const popBtnPri = { ...popBtnSec, background: C.accent, borderColor: C.accent, color: "#fff" };
+
 function Popover({ triggerContent, triggerStyle, triggerTitle, ariaLabel, children }) {
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState(false);
@@ -734,13 +768,12 @@ function Popover({ triggerContent, triggerStyle, triggerTitle, ariaLabel, childr
         <div ref={popRef} role="dialog" aria-label={ariaLabel} tabIndex={-1}
           onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); cerrar(); } }}
           style={{ position: "fixed", top: pos ? pos.top : -9999, left: pos ? pos.left : -9999, width: pos ? pos.w : 336, zIndex: 90, outline: "none",
-            background: "#fff", border: `1px solid ${C.border}`, borderRadius: 12, boxShadow: "0 12px 32px rgba(15,15,40,0.22)",
+            fontFamily: FONT_APP, fontSize: 13, color: C.text, lineHeight: 1.4, fontVariantNumeric: "tabular-nums", textAlign: "left",
+            background: "#fff", border: `1px solid ${C.border}`, borderRadius: 12, boxShadow: "0 10px 30px rgba(17,24,39,0.14), 0 2px 6px rgba(17,24,39,0.06)",
             transformOrigin: pos ? pos.origin : "top left", opacity: shown ? 1 : 0, transform: shown ? "scale(1)" : "scale(0.96)",
-            transition: reduce ? undefined : "opacity .17s cubic-bezier(.23,1,.32,1), transform .17s cubic-bezier(.23,1,.32,1)" }}>
-          <div style={{ display: "flex", justifyContent: "flex-end", padding: "6px 6px 0" }}>
-            <button type="button" onClick={cerrar} aria-label="Cerrar" style={{ background: "transparent", border: "none", cursor: "pointer", color: C.sub, padding: 4, display: "inline-flex", borderRadius: 8 }}><X size={16} /></button>
-          </div>
-          <div style={{ padding: "0 14px 14px" }}>{children}</div>
+            transition: reduce ? "opacity .17s ease" : "opacity .17s cubic-bezier(.23,1,.32,1), transform .17s cubic-bezier(.23,1,.32,1)" }}>
+          <button type="button" onClick={cerrar} aria-label="Cerrar" style={{ position: "absolute", top: 10, right: 10, width: 28, height: 28, background: "transparent", border: "none", cursor: "pointer", color: C.sub, display: "inline-flex", alignItems: "center", justifyContent: "center", borderRadius: 8 }}><X size={16} /></button>
+          <div style={{ padding: 16 }}>{children}</div>
         </div>, document.body)}
     </>
   );
@@ -749,28 +782,35 @@ function Popover({ triggerContent, triggerStyle, triggerTitle, ariaLabel, childr
 // Contenido del popover de «pedido en curso» (F18). Nunca muestra CN.
 function ContenidoPedidoEnCurso({ nombre, codigoV, fechaRef, lista, resumen, nivel, onIr }) {
   return (
-    <div style={{ fontSize: 13, color: C.text }}>
-      <div style={{ fontWeight: 700 }}>{nombre}</div>
-      <div style={{ fontSize: 12, color: C.sub, fontFamily: "monospace" }}>{codigoV} · en curso a {fmtDate(fechaRef)}</div>
-      <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
-        {lista.map((p, i) => (
-          <div key={i} style={{ border: `1px solid ${C.border}`, borderRadius: 10, padding: 10 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
-              <b>{fmtDate(p.fechaPedido)}</b>
-              <span style={{ fontSize: 11, color: C.sub }}>{typeof p.diasDesde === "number" ? `hace ${p.diasDesde} día${p.diasDesde === 1 ? "" : "s"}` : ""}</span>
+    <div>
+      <PopHeader titulo={nombre} sub={<>{codigoV} · {lista.length === 1 ? "pedido en curso" : `${lista.length} pedidos en curso`} el {fmtDate(fechaRef)}</>} />
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {lista.map((p, i) => {
+          const dias = typeof p.diasDesde === "number" ? p.diasDesde : null;
+          const tarde = dias != null && dias > DIAS_RETRASO_PEDIDO;
+          return (
+            <div key={i} style={{ border: `1px solid ${C.border}`, borderRadius: 10, padding: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
+                <div style={{ display: "flex", gap: 6, alignItems: "baseline", minWidth: 0 }}>
+                  <span style={{ fontSize: 15, fontWeight: 600, color: C.text }}>{fmtDiaMes(p.fechaPedido)}</span>
+                  {dias != null && <span style={{ fontSize: 12, color: tarde ? C.yellow : C.sub, fontWeight: tarde ? 600 : 400 }}>· {dias === 0 ? "hoy" : `hace ${dias} día${dias === 1 ? "" : "s"}`}</span>}
+                </div>
+                <Badge level={p.estado === "Aviso de llegada" ? "warn" : "info"}>{p.estado}</Badge>
+              </div>
+              <dl style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 12px", margin: "10px 0 0", fontSize: 12, alignItems: "baseline" }}>
+                <PopDato etq="Vale" mono>{p.vale || "—"}</PopDato>
+                <PopDato etq="Proveedor">{p.proveedor || "—"}</PopDato>
+                <PopDato etq="Unidades">{p.udsPedidas || "—"}</PopDato>
+                {p.incidenciasPrevias ? <PopDato etq="Incidencias">{p.incidenciasPrevias}</PopDato> : null}
+              </dl>
             </div>
-            <div style={{ fontSize: 12, color: C.sub, marginTop: 4 }}>Vale {p.vale || "—"} · {p.proveedor || "—"} · {p.udsPedidas || "—"} uds</div>
-            <div style={{ marginTop: 6 }}><Badge level={p.estado === "Aviso de llegada" ? "warn" : "info"}>{p.estado}</Badge></div>
-            {p.incidenciasPrevias ? <div style={{ fontSize: 12, color: C.text, marginTop: 6 }}>{p.incidenciasPrevias}</div> : null}
-          </div>
-        ))}
+          );
+        })}
       </div>
       {nivel === "crit" && resumen.soloLaboratorio && (
-        <div style={{ marginTop: 10, background: C.redBg, color: C.red, borderRadius: 8, padding: "8px 10px", fontSize: 12 }}>
-          Stock bajo el mínimo. El pedido en curso es a laboratorio y puede no llegar a tiempo: valora un pedido urgente a COFARTE.
-        </div>
+        <PopAviso>Stock bajo el mínimo. El pedido en curso es a laboratorio y puede no llegar a tiempo: valora un pedido urgente a COFARTE.</PopAviso>
       )}
-      {onIr && <button type="button" onClick={onIr} style={{ ...microBtn, marginTop: 10, width: "100%", justifyContent: "center", background: C.accent, color: "#fff", border: "none" }}><ArrowRight size={14} /> Ver en Registro de Pedidos</button>}
+      {onIr && <button type="button" onClick={onIr} style={{ ...popBtnSec, marginTop: 12, width: "100%" }}>Ver en Registro de Pedidos <ArrowRight size={14} /></button>}
     </div>
   );
 }
@@ -1347,17 +1387,21 @@ function ContenidoCuadre({ fila, columna, onToggle }) {
     : a.tipo === "disp" ? "Maestro (DRAGO) tiene más que D07: haz una dispensación para igualarlo."
     : "Maestro (DRAGO) tiene menos que D07: haz una devolución para igualarlo.";
   return (
-    <div style={{ fontSize: 13, color: C.text }}>
-      <div style={{ fontSize: 12, color: C.sub }}>{sistema}</div>
-      <div style={{ fontWeight: 700 }}>{fila.nombre}</div>
-      <div style={{ fontSize: 16, fontWeight: 800, margin: "8px 0", color: C.accent }}>{fraseAccion(a)}</div>
-      <div style={{ fontSize: 12, color: C.sub }}>{explica}</div>
-      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-        {nums.map(([et, v]) => <span key={et} style={{ background: "#F3F4F6", borderRadius: 8, padding: "4px 8px", fontSize: 12 }}><b>{et}</b> {v}</span>)}
+    <div>
+      <PopHeader titulo={fila.nombre} sub={sistema} />
+      <div style={{ fontSize: 16, fontWeight: 600, color: C.accent, lineHeight: 1.3 }}>{fraseAccion(a)}</div>
+      <div style={{ fontSize: 12, color: C.sub, marginTop: 4, lineHeight: 1.45 }}>{explica}</div>
+      <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+        {nums.map(([et, v]) => (
+          <div key={et} style={{ flex: 1, border: `1px solid ${C.border}`, borderRadius: 8, padding: "6px 10px" }}>
+            <div style={{ fontSize: 11, color: C.sub }}>{et}</div>
+            <div style={{ fontSize: 15, fontWeight: 600, color: C.text }}>{v}</div>
+          </div>
+        ))}
       </div>
-      {a.grande && <div style={{ marginTop: 10, background: C.yellowBg, color: "#854d0e", borderRadius: 8, padding: "8px 10px", fontSize: 12 }}><b>Descuadre grande:</b> revisa el origen antes de corregir (entrada mal registrada o movimiento que falta).</div>}
-      <label style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 12, fontWeight: 600, cursor: "pointer" }}>
-        <input type="checkbox" checked={hecho} onChange={(e) => onToggle(fila, campo, e.target.checked)} /> Hecho <span style={{ fontWeight: 400, color: C.sub, fontSize: 12 }}>· solo en este inventario</span>
+      {a.grande && <PopAviso tono="yellow"><b>Descuadre grande:</b> revisa el origen antes de corregir (entrada mal registrada o movimiento que falta).</PopAviso>}
+      <label style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 12, paddingTop: 12, borderTop: `1px solid ${C.border}`, fontWeight: 600, cursor: "pointer" }}>
+        <input type="checkbox" checked={hecho} onChange={(e) => onToggle(fila, campo, e.target.checked)} style={{ width: 16, height: 16, accentColor: C.accent, margin: 0 }} /> Hecho <span style={{ fontWeight: 400, color: C.sub, fontSize: 12 }}>· solo en este inventario</span>
       </label>
     </div>
   );
@@ -2255,28 +2299,27 @@ function ContenidoRevisarSheet({ item, onAplicar, onMantener }) {
   const [enviando, setEnviando] = useState(false);
   const run = async (fn) => { if (enviando) return; setEnviando(true); try { await fn(item); } finally { setEnviando(false); } };
   return (
-    <div style={{ fontSize: 13, color: C.text }}>
-      <div style={{ fontWeight: 700 }}>Vale {item.vale}</div>
-      <div style={{ fontSize: 12, color: C.sub, marginBottom: 8 }}>El Sheet trae datos distintos a los de la app. No se ha cambiado nada.</div>
+    <div>
+      <PopHeader titulo={<>Vale <span style={{ fontFamily: "ui-monospace, 'Cascadia Mono', Consolas, monospace", fontSize: 13, fontWeight: 500 }}>{item.vale}</span></>} sub="El Sheet trae datos distintos. No se ha cambiado nada" />
       <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
         <thead><tr>
-          <th style={{ textAlign: "left", padding: "4px 6px", color: C.sub, fontWeight: 600 }}>Campo</th>
-          <th style={{ textAlign: "left", padding: "4px 6px", color: C.sub, fontWeight: 600 }}>En la app</th>
-          <th style={{ textAlign: "left", padding: "4px 6px", color: C.sub, fontWeight: 600 }}>En el Sheet</th>
+          <th style={{ textAlign: "left", padding: "0 8px 6px 0", color: C.sub, fontWeight: 500 }}>Campo</th>
+          <th style={{ textAlign: "left", padding: "0 8px 6px 0", color: C.sub, fontWeight: 500 }}>En la app</th>
+          <th style={{ textAlign: "left", padding: "0 0 6px 0", color: C.sub, fontWeight: 500 }}>En el Sheet</th>
         </tr></thead>
         <tbody>
           {cambios.map((c) => (
             <tr key={c.campo} style={{ borderTop: `1px solid ${C.border}` }}>
-              <td style={{ padding: "5px 6px" }}>{ETIQ_CAMPO[c.campo] || c.campo}</td>
-              <td style={{ padding: "5px 6px" }}>{fmtCambioSync(c.campo, c.de)}</td>
-              <td style={{ padding: "5px 6px", fontWeight: 700 }}>{fmtCambioSync(c.campo, c.a)}</td>
+              <td style={{ padding: "6px 8px 6px 0", color: C.sub }}>{ETIQ_CAMPO[c.campo] || c.campo}</td>
+              <td style={{ padding: "6px 8px 6px 0" }}>{fmtCambioSync(c.campo, c.de)}</td>
+              <td style={{ padding: "6px 0", fontWeight: 600 }}>{fmtCambioSync(c.campo, c.a)}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
-        <button type="button" disabled={enviando} onClick={() => run(onAplicar)} style={{ ...microBtn, background: C.accent, color: "#fff", border: "none", opacity: enviando ? 0.6 : 1 }}>Aplicar lo del Sheet</button>
-        <button type="button" disabled={enviando} onClick={() => run(onMantener)} style={{ ...microBtn, opacity: enviando ? 0.6 : 1 }}>Mantener lo de la app</button>
+      <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+        <button type="button" disabled={enviando} onClick={() => run(onAplicar)} style={{ ...popBtnPri, flex: 1, opacity: enviando ? 0.6 : 1 }}>Aplicar lo del Sheet</button>
+        <button type="button" disabled={enviando} onClick={() => run(onMantener)} style={{ ...popBtnSec, flex: 1, color: C.text, opacity: enviando ? 0.6 : 1 }}>Mantener lo de la app</button>
       </div>
     </div>
   );
@@ -4352,14 +4395,18 @@ export default function App() {
     notify("Se mantiene el pedido de la app" + pendSuffix());
   };
   // Cuándo se sincroniza: al terminar la carga inicial, cada 15 min con la pestaña
-  // visible y al entrar en Registro de pedidos.
-  useEffect(() => { if (cargaInicial) sincronizarPedidos(); /* eslint-disable-next-line */ }, [cargaInicial]);
+  // visible y al entrar en Registro de pedidos. NUNCA en el servidor local de desarrollo
+  // (`npm run dev`): ahí la app apunta por defecto al Apps Script real y escribiría datos
+  // reales sin que nadie lo pida. En local solo funciona el botón «Sincronizar ahora».
+  const syncAuto = !(import.meta.env && import.meta.env.DEV);
+  useEffect(() => { if (syncAuto && cargaInicial) sincronizarPedidos(); /* eslint-disable-next-line */ }, [cargaInicial]);
   useEffect(() => {
+    if (!syncAuto) return undefined;
     const t = setInterval(() => { if (document.visibilityState === "visible") sincronizarPedidos(); }, 15 * 60 * 1000);
     return () => clearInterval(t);
     // eslint-disable-next-line
   }, []);
-  useEffect(() => { if (cargaInicial && view === "pedidos") sincronizarPedidos(); /* eslint-disable-next-line */ }, [view]);
+  useEffect(() => { if (syncAuto && cargaInicial && view === "pedidos") sincronizarPedidos(); /* eslint-disable-next-line */ }, [view]);
 
   // Declaraciones de caducados (#14): guardar (local + fila "__declaraciones__" de Catalogo, compartido)
   const guardarDeclaraciones = async (nuevo) => {
@@ -4421,7 +4468,7 @@ export default function App() {
   const alertasPend = alertas.filter((a) => a.estado === "pendiente").length;
 
   return (
-    <div style={{ display: "flex", flexDirection: isMobile ? "column" : "row", height: "100vh", fontFamily: "'Segoe UI', system-ui, sans-serif", background: C.bg, color: C.text }}>
+    <div style={{ display: "flex", flexDirection: isMobile ? "column" : "row", height: "100vh", fontFamily: FONT_APP, background: C.bg, color: C.text }}>
       {/* BARRA SUPERIOR (solo móvil) */}
       {isMobile && (
         <header style={{ ...dotPattern, color: "#fff", display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", flexShrink: 0 }}>
