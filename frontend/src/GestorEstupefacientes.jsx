@@ -36,9 +36,6 @@ import {
 /* ---------------------------------------------------------------------------
    PALETA / ESTILOS
 --------------------------------------------------------------------------- */
-// Rediseño: grafito claro + un único acento azul petróleo. Verde/ámbar/rojo quedan
-// SOLO para estados. Se conservan las claves de siempre (indigo/indigo2 pasan a ser la
-// tinta oscura y el petróleo oscuro) para no tocar cada uso.
 const C = {
   // Paleta de siempre (CLAUDE.md §13): índigo oscuro + acento violeta
   indigo: "#1E1B4B",
@@ -4384,20 +4381,6 @@ const NAV = [
   ["configuracion", "Configuración", Settings],
 ];
 
-/* ---------------------------------------------------------------------------
-   PREVIEW DEL REDISEÑO — SOLO LECTURA (rama feat/rediseno-visual)
-   Fuera del dominio de producción (previews de Vercel y servidor local) la app NO
-   escribe nada: ni en la base de datos ni en el Sheet, y no sincroniza pedidos.
-   Los cambios se ven en pantalla pero se pierden al recargar.
-   QUITAR AL INCORPORAR EL REDISEÑO.
---------------------------------------------------------------------------- */
-const DOMINIO_PRODUCCION = "estupefacientes.vercel.app";
-const SOLO_LECTURA = typeof window !== "undefined" && window.location.hostname !== DOMINIO_PRODUCCION;
-function apiSoloLectura(api) {
-  const bloquear = () => Promise.reject(new Error("Vista previa de solo lectura: no se guarda nada"));
-  return { ...api, append: bloquear, appendMany: bloquear, update: bloquear, remove: bloquear };
-}
-
 export default function App() {
   const [view, setView] = useState("inicio");
   const isMobile = useIsMobile();
@@ -4409,7 +4392,7 @@ export default function App() {
     const base = DATA_BACKEND === "supabase"
       ? makeSupabaseApi({ url: ENV.VITE_SUPABASE_URL, anonKey: ENV.VITE_SUPABASE_ANON_KEY, sheetsApi })
       : sheetsApi;
-    return SOLO_LECTURA ? apiSoloLectura(base) : base;
+    return base;
   }, [sheetsApi]);
   const [openSettings, setOpenSettings] = useState(false);
   const [toast, setToast] = useState(null);
@@ -4464,7 +4447,6 @@ export default function App() {
 
   // Vuelca la cola de escrituras pendientes al backend (idempotente por id)
   const flush = async () => {
-    if (SOLO_LECTURA) return outboxRead().length; // vista previa: no se envía la cola
     const restantes = await outboxFlush(api, (op, e) => notify(`⚠️ Un cambio en ${op.sheet} no se pudo guardar y se ha apartado para revisión: ${e.message}`, "crit"));
     setPendientes(restantes); return restantes;
   };
@@ -4530,7 +4512,6 @@ export default function App() {
 
   // Encola una escritura (persistida en el outbox) y la intenta enviar ya si hay conexión
   const enqueue = async (op) => {
-    if (SOLO_LECTURA) return 0; // vista previa: no se encola ni se envía nada
     const n = outboxAdd(op); setPendientes(n); return flush();
   };
 
@@ -4705,7 +4686,6 @@ export default function App() {
   datosSyncRef.current = { cnCatalogo, meds, config };
   const sincronizarPedidos = async () => {
     if (syncPedRef.current) return;
-    if (SOLO_LECTURA) return; // vista previa: no se sincroniza el Sheet
     if (!api.connected() || isOffline() || !api.leerRegistroPedidos) return;
     syncPedRef.current = true;
     setSyncPed((s) => ({ ...s, enCurso: true }));
@@ -4901,12 +4881,6 @@ export default function App() {
       {/* CONTENIDO */}
       <main style={{ flex: 1, overflowY: "auto", padding: isMobile ? "16px 14px 40px" : "28px 32px 56px", minWidth: 0 }}>
        <div style={{ maxWidth: 1480, margin: "0 auto" }}>
-        {SOLO_LECTURA && (
-          <div style={{ display: "flex", gap: 10, alignItems: "center", background: C.card, border: `1px solid ${C.border}`, borderRadius: 10, padding: "8px 12px", marginBottom: 20, fontSize: 13, color: C.sub, boxShadow: "0 1px 2px rgba(17,17,17,0.04)" }}>
-            <span style={{ fontFamily: FONT_MONO, fontSize: 11, color: C.accent, background: C.accentTint, borderRadius: 5, padding: "2px 6px" }}>preview</span>
-            Vista previa del rediseño · solo lectura: puedes tocar todo, pero no se guarda nada ni se sincroniza el Sheet
-          </div>
-        )}
         {!connected && (
           <div style={{ background: C.yellowBg, border: `1px solid ${C.yellow}`, color: "#854d0e", borderRadius: 12, padding: "10px 14px", marginBottom: 18, fontSize: 13, display: "flex", gap: 8, alignItems: "center" }}>
             <CloudOff size={16} /> Modo local: los datos se guardan en este equipo y se sincronizarán con {BACKEND_NOMBRE} cuando haya conexión.
