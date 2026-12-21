@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, useLayoutEffect } from "re
 import { createPortal } from "react-dom";
 import * as XLSX from "xlsx";
 import { planSincronizacion } from "./sync/pedidosSheet.js";
+import { clasificarCambiosSync, idPedidoDesdeVale } from "./sync/clasificarSync.js";
 import { makeSupabaseApi } from "./api/supabaseApi.js";
 import { nombreSinCodigoV, numeroAlbaran, filtrarParaAlbaran } from "./albaran/albaran.js";
 import { invRowId, tieneValor, soloEnteroNoNeg, estadoInventario, nivelEstado, borradorKey } from "./inventario/inventarioRapido.js";
@@ -2222,7 +2223,41 @@ function AlbaranDrawer({ open, pedidos, onClose }) {
   );
 }
 
-function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo, prefill, clearPrefill, config, onSaveConfig, onLeerRegistro, onListPedidos, onConfirmSync }) {
+// F21 — contenido del popover «Revisar cambio del Sheet»: solo los campos que difieren
+function ContenidoRevisarSheet({ item, onAplicar, onMantener }) {
+  const cambios = (item.cambios || []).filter((c) => c.campo !== "estado");
+  const [enviando, setEnviando] = useState(false);
+  const run = async (fn) => { if (enviando) return; setEnviando(true); try { await fn(item); } finally { setEnviando(false); } };
+  return (
+    <div style={{ fontSize: 13, color: C.text }}>
+      <div style={{ fontWeight: 700 }}>Vale {item.vale}</div>
+      <div style={{ fontSize: 12, color: C.sub, marginBottom: 8 }}>El Sheet trae datos distintos a los de la app. No se ha cambiado nada.</div>
+      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+        <thead><tr>
+          <th style={{ textAlign: "left", padding: "4px 6px", color: C.sub, fontWeight: 600 }}>Campo</th>
+          <th style={{ textAlign: "left", padding: "4px 6px", color: C.sub, fontWeight: 600 }}>En la app</th>
+          <th style={{ textAlign: "left", padding: "4px 6px", color: C.sub, fontWeight: 600 }}>En el Sheet</th>
+        </tr></thead>
+        <tbody>
+          {cambios.map((c) => (
+            <tr key={c.campo} style={{ borderTop: `1px solid ${C.border}` }}>
+              <td style={{ padding: "5px 6px" }}>{ETIQ_CAMPO[c.campo] || c.campo}</td>
+              <td style={{ padding: "5px 6px" }}>{fmtCambioSync(c.campo, c.de)}</td>
+              <td style={{ padding: "5px 6px", fontWeight: 700 }}>{fmtCambioSync(c.campo, c.a)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+        <button type="button" disabled={enviando} onClick={() => run(onAplicar)} style={{ ...microBtn, background: C.accent, color: "#fff", border: "none", opacity: enviando ? 0.6 : 1 }}>Aplicar lo del Sheet</button>
+        <button type="button" disabled={enviando} onClick={() => run(onMantener)} style={{ ...microBtn, opacity: enviando ? 0.6 : 1 }}>Mantener lo de la app</button>
+      </div>
+    </div>
+  );
+}
+const horaCorta = (iso) => { const d = iso ? new Date(iso) : null; return d && !isNaN(d.getTime()) ? d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" }) : ""; };
+
+function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo, prefill, clearPrefill, config, onSaveConfig, onLeerRegistro, onListPedidos, onConfirmSync, syncPed, onSyncAhora, onAplicarSheet, onMantenerApp }) {
   const [openNew, setOpenNew] = useState(false);
   const [openRecep, setOpenRecep] = useState(null);
   const [f, setF] = useState({});
@@ -2241,14 +2276,19 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
   const [acepta, setAcepta] = useState({});             // índice de rev corregible → aceptada
   const [confirmando, setConfirmando] = useState(false);
   const [tocados, setTocados] = useState([]);           // ids resaltados tras confirmar
-  const ultimaSync = (config && config.syncPedidos && config.syncPedidos.ultima) || "";
+  const sp = syncPed || { revisarPedido: [], revisarFilas: [] };
+  const ultimaSync = sp.ultima || (config && config.syncPedidos && config.syncPedidos.ultima) || "";
+  const revisarPorId = useMemo(() => Object.fromEntries((sp.revisarPedido || []).map((x) => [x.id, x])), [sp.revisarPedido]);
+  const nFilasRevisar = (sp.revisarFilas || []).length;
+  const [soloRev, setSoloRev] = useState(false); // drawer abierto solo para las filas a revisar (F21)
 
   const plan = useMemo(() => {
     if (!sheetData || sheetData.error) return null;
     return planSincronizacion(sheetData, serverPedidos, cnCatalogo, meds, corte, { toDate, estadoPedido });
   }, [sheetData, serverPedidos, corte, cnCatalogo, meds]);
 
-  const abrirSync = async () => {
+  const abrirSync = async (opts) => {
+    setSoloRev(!!(opts && opts.soloRev));
     setOpenSync(true); setSyncErr(""); setSheetData(null); setAcepta({}); setSyncLoading(true);
     try {
       const [sheet, serv] = await Promise.all([onLeerRegistro(), onListPedidos()]);
@@ -2266,14 +2306,15 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
 
   // Nº de cambios a confirmar = añadidos + actualizados + revisiones corregibles aceptadas
   const nAceptadas = plan ? plan.rev.filter((x, i) => x.corregible && acepta[i]).length : 0;
-  const nConfirmar = plan && !plan.error ? plan.add.length + plan.upd.length + nAceptadas : 0;
+  const nConfirmar = plan && !plan.error ? (soloRev ? 0 : plan.add.length + plan.upd.length) + nAceptadas : 0;
 
   const confirmarSync = async () => {
     if (!plan || plan.error || nConfirmar === 0 || confirmando) return;
     setConfirmando(true); setSyncErr("");
     try {
       const addRev = plan.rev.filter((x, i) => x.corregible && acepta[i] && x.row).map((x) => x.row);
-      const res = await onConfirmSync({ add: [...plan.add, ...addRev], upd: plan.upd });
+      const res = await onConfirmSync(soloRev ? { add: addRev, upd: [] } : { add: [...plan.add, ...addRev], upd: plan.upd });
+      if (onSyncAhora) onSyncAhora(); // recalcula los avisos con lo recién guardado
       if (onSaveConfig && config) onSaveConfig({ ...config, syncPedidos: { ...(config.syncPedidos || {}), corte, ultima: new Date().toISOString() } });
       setTocados(res.touchedIds || []);
       setTimeout(() => setTocados([]), 6000);
@@ -2383,11 +2424,23 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
     <div>
       <SectionTitle title="Registro de pedidos" desc="Sustituye el Excel de seguimiento de pedidos a proveedor."
         right={<div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button style={btnGhost} onClick={abrirSync} title="Importar pedidos del Google Sheet compartido"><RefreshCw size={16} /> Sincronizar con el Sheet</button>
+          <button style={{ ...btnGhost, opacity: sp.enCurso ? 0.6 : 1 }} disabled={!!sp.enCurso} onClick={() => (onSyncAhora ? onSyncAhora() : abrirSync())} title="Leer ahora el Google Sheet compartido de pedidos"><RefreshCw size={16} /> {sp.enCurso ? "Sincronizando…" : "Sincronizar ahora"}</button>
           <button style={btnPrimary} onClick={() => setOpenAlbaran(true)} title="Tabla de ayuda para comprobar los pedidos que llegan"><ClipboardCheck size={16} /> Generar albarán</button>
           <button style={btnPrimary} onClick={() => abrirNuevo()}><Plus size={16} /> Nuevo pedido</button>
         </div>} />
-      {ultimaSync && <div style={{ fontSize: 12, color: C.sub, marginTop: -8, marginBottom: 12 }}>Última sincronización: {fmtStamp(ultimaSync)}</div>}
+      {(ultimaSync || sp.error || sp.resumen) && (
+        <div style={{ fontSize: 12, color: C.sub, marginTop: -8, marginBottom: 12, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+          {ultimaSync && <span>Última sincronización: {fmtStamp(ultimaSync)}</span>}
+          {sp.resumen && <span style={{ color: C.text }}>· {sp.resumen}</span>}
+          {sp.error && <span style={{ color: C.red, fontWeight: 600 }} title={sp.error}>No se pudo leer el Sheet ({horaCorta(sp.errorHora)})</span>}
+        </div>
+      )}
+      {nFilasRevisar > 0 && (
+        <button type="button" onClick={() => abrirSync({ soloRev: true })}
+          style={{ display: "flex", gap: 8, alignItems: "center", width: "100%", textAlign: "left", marginBottom: 12, padding: "10px 14px", borderRadius: 10, border: `1px solid ${C.yellow}`, background: C.yellowBg, color: "#854d0e", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
+          <AlertTriangle size={16} /> {nFilasRevisar} fila{nFilasRevisar === 1 ? "" : "s"} del Sheet por revisar
+        </button>
+      )}
       <Card style={{ padding: 0, overflow: "hidden" }}>
         <div style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 900 }}>
@@ -2403,7 +2456,18 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
                     <td style={td}>{p.vale}</td><td style={td}>{p.cn}</td><td style={{ ...td, minWidth: 200 }}>{p.estupefaciente}</td>
                     <td style={td}>{p.proveedor}</td><td style={td}>{fmtDate(p.fechaPedido)}</td><td style={td}>{p.udsPedidas}</td>
                     <td style={td}>{p.udsRecibidas ?? "—"}</td>
-                    <td style={td}><Badge level={estadoBadge[est]}>{est}</Badge></td>
+                    <td style={td}>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                        <Badge level={estadoBadge[est]}>{est}</Badge>
+                        {revisarPorId[p.id] && onAplicarSheet && (
+                          <Popover ariaLabel={`Revisar cambio del Sheet en el vale ${p.vale}`} triggerTitle="Ver qué cambia en el Sheet"
+                            triggerStyle={{ display: "inline-flex", gap: 4, alignItems: "center", fontSize: 11, fontWeight: 600, padding: "2px 8px", borderRadius: 999, cursor: "pointer", border: "none", whiteSpace: "nowrap", background: C.yellowBg, color: C.yellow }}
+                            triggerContent={<><AlertTriangle size={12} /> Revisar cambio del Sheet</>}>
+                            <ContenidoRevisarSheet item={revisarPorId[p.id]} onAplicar={onAplicarSheet} onMantener={onMantenerApp} />
+                          </Popover>
+                        )}
+                      </div>
+                    </td>
                     <td style={td}>
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                         {est === "Pendiente" ? (
@@ -2492,7 +2556,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
       </Drawer>
 
       {/* Sincronización con el Sheet compartido */}
-      <Drawer open={openSync} wide title="Sincronizar pedidos con el Sheet" onClose={cerrarSync}
+      <Drawer open={openSync} wide title={soloRev ? "Filas del Sheet por revisar" : "Sincronizar pedidos con el Sheet"} onClose={cerrarSync}
         footer={<>
           <button style={btnGhost} onClick={cerrarSync}>Cancelar</button>
           <button style={{ ...btnPrimary, opacity: nConfirmar && !confirmando ? 1 : 0.5 }} disabled={!nConfirmar || confirmando} onClick={confirmarSync}>
@@ -2504,11 +2568,12 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
         {!syncLoading && plan && plan.error && <div style={errBox}>{plan.error}</div>}
         {!syncLoading && plan && !plan.error && (<>
           <Field label="Pedidos desde (fecha de corte)"><input type="date" style={{ ...inputStyle, width: 190 }} value={corte} onChange={(e) => cambiarCorte(e.target.value)} /></Field>
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "12px 0" }}>
+          {!soloRev && <div style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "12px 0" }}>
             <Badge level="ok">{plan.add.length} añadir</Badge>
             <Badge level="info">{plan.upd.length} actualizar</Badge>
             <Badge level="warn">{plan.rev.length} revisar</Badge>
-          </div>
+          </div>}
+          {soloRev && plan.rev.length === 0 && <div style={{ fontSize: 13, color: C.green, fontWeight: 600, margin: "12px 0" }}>Ya no hay filas del Sheet por revisar.</div>}
 
           {plan.rev.length > 0 && <Card style={{ background: C.yellowBg, borderColor: C.yellow, marginBottom: 12 }}>
             <div style={{ fontWeight: 700, color: "#854d0e", marginBottom: 8 }}>Para revisar ({plan.rev.length})</div>
@@ -2523,7 +2588,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
             ))}
           </Card>}
 
-          {plan.upd.length > 0 && <Card style={{ marginBottom: 12 }}>
+          {!soloRev && plan.upd.length > 0 && <Card style={{ marginBottom: 12 }}>
             <div style={{ fontWeight: 700, marginBottom: 8 }}>Actualizar ({plan.upd.length})</div>
             {plan.upd.map((u, i) => (
               <div key={i} style={{ borderTop: i ? `1px solid ${C.border}` : "none", padding: "8px 0", fontSize: 13 }}>
@@ -2535,7 +2600,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
             ))}
           </Card>}
 
-          {plan.add.length > 0 && <Card>
+          {!soloRev && plan.add.length > 0 && <Card>
             <div style={{ fontWeight: 700, marginBottom: 8 }}>Añadir ({plan.add.length})</div>
             {plan.add.map((a, i) => (
               <div key={i} style={{ borderTop: i ? `1px solid ${C.border}` : "none", padding: "8px 0", fontSize: 13, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
@@ -3943,6 +4008,9 @@ export default function App() {
   const [avisosRepo, setAvisosRepo] = useState([]);
   const [incPrefill, setIncPrefill] = useState(null);
   const [pedidoPrefill, setPedidoPrefill] = useState(null);
+  // F21 — estado de la sincronización automática de pedidos con el Sheet (por equipo)
+  const [syncPed, setSyncPed] = useState({ ultima: "", error: "", errorHora: "", resumen: "", revisarPedido: [], revisarFilas: [], enCurso: false });
+  const [cargaInicial, setCargaInicial] = useState(false);
 
   const medByV = useMemo(() => Object.fromEntries(meds.map((m) => [m.codigoV, m])), [meds]);
   const cnMap = useMemo(() => Object.fromEntries(cnCatalogo.map((e) => [String(e.cn), e])), [cnCatalogo]);
@@ -4019,7 +4087,7 @@ export default function App() {
     } catch (e) { notify(`Sin conexión con ${BACKEND_NOMBRE} — trabajando en local`, "warn"); }
     setSyncing(false);
   };
-  useEffect(() => { cargar(); /* eslint-disable-next-line */ }, []);
+  useEffect(() => { cargar().finally(() => setCargaInicial(true)); /* eslint-disable-next-line */ }, []);
 
   // Supabase: cuando otro equipo guarda algo, se recargan los datos al momento
   useEffect(() => {
@@ -4181,19 +4249,91 @@ export default function App() {
     const servidor = await listarPedidosServidor();
     const base = servidor || pedidos;
     const valesExist = new Set(base.map((p) => String(p.vale || "").trim().toLowerCase()));
+    // F21: id determinista por vale (dos equipos que añaden el mismo vale caen en la misma
+    // fila; la capa de datos ignora el insert repetido) + traza de origen en `extra`.
+    const syncFecha = new Date().toISOString();
+    const vistos = new Set();
     const addRows = (add || [])
       .filter((r) => !valesExist.has(String(r.vale || "").trim().toLowerCase()))
-      .map((r) => ({ id: uid(), ...r }));
+      .map((r) => ({ ...r, id: idPedidoDesdeVale(r.vale) || uid(), syncOrigen: "Sheet", syncFecha }))
+      .filter((r) => (vistos.has(r.id) ? false : (vistos.add(r.id), true)));
+    const updRows = (upd || []).map((u) => ({ ...u, row: { ...u.row, syncOrigen: "Sheet", syncFecha } }));
     if (addRows.length) await enqueue({ action: "appendMany", sheet: "Pedidos", rows: addRows });
-    for (const u of (upd || [])) await enqueue({ action: "update", sheet: "Pedidos", id: u.id, row: u.row });
+    for (const u of updRows) await enqueue({ action: "update", sheet: "Pedidos", id: u.id, row: u.row });
     // Refresco optimista del estado local (añadidos + actualizados)
     setPedidos((prev) => {
       const byId = new Map(prev.map((p) => [p.id, p]));
-      (upd || []).forEach((u) => { if (byId.has(u.id)) byId.set(u.id, u.row); });
-      return [...addRows, ...Array.from(byId.values())];
+      updRows.forEach((u) => { if (byId.has(u.id)) byId.set(u.id, u.row); });
+      const nuevos = addRows.filter((r) => !byId.has(r.id));
+      return [...nuevos, ...Array.from(byId.values())];
     });
-    return { added: addRows.length, updated: (upd || []).length, touchedIds: [...addRows.map((r) => r.id), ...(upd || []).map((u) => u.id)] };
+    return { added: addRows.length, updated: updRows.length, touchedIds: [...addRows.map((r) => r.id), ...updRows.map((u) => u.id)] };
   };
+
+  // F21 — Sincronización AUTOMÁTICA con el Sheet compartido (solo lectura del Sheet).
+  // Aplica sola: pedidos nuevos y recepciones limpias. El resto queda como aviso.
+  // No se solapa con otra en curso; si el Sheet falla, no aplica nada ni bloquea la app.
+  const syncPedRef = useRef(false);
+  const datosSyncRef = useRef({});
+  datosSyncRef.current = { cnCatalogo, meds, config };
+  const sincronizarPedidos = async () => {
+    if (syncPedRef.current) return;
+    if (!api.connected() || isOffline() || !api.leerRegistroPedidos) return;
+    syncPedRef.current = true;
+    setSyncPed((s) => ({ ...s, enCurso: true }));
+    const hora = () => new Date().toISOString();
+    try {
+      const { cnCatalogo: cnCat, meds: ms, config: cfg } = datosSyncRef.current;
+      const corte = (cfg && cfg.syncPedidos && cfg.syncPedidos.corte) || "2026-10-01";
+      const [sheet, servidor] = await Promise.all([api.leerRegistroPedidos(), listarPedidosServidor()]);
+      if (!sheet || sheet.error) throw new Error((sheet && sheet.error) || "respuesta vacía");
+      if (servidor == null) throw new Error("no se pudieron leer los pedidos de la base de datos");
+      const plan = planSincronizacion(sheet, servidor, cnCat, ms, corte, { toDate, estadoPedido });
+      if (plan.error) throw new Error(plan.error);
+      const cls = clasificarCambiosSync(plan, servidor, todayISO(), { toDate, estadoPedido });
+      let res = { added: 0, updated: 0 };
+      if (cls.autoAdd.length || cls.autoUpd.length) res = await confirmarSyncPedidos({ add: cls.autoAdd, upd: cls.autoUpd });
+      const partes = [];
+      if (res.added) partes.push(`${res.added} pedido${res.added === 1 ? "" : "s"} añadido${res.added === 1 ? "" : "s"}`);
+      if (res.updated) partes.push(`${res.updated} recepci${res.updated === 1 ? "ón actualizada" : "ones actualizadas"}`);
+      const nRev = cls.revisarPedido.length + cls.revisarFilas.length;
+      if (nRev) partes.push(`${nRev} por revisar`);
+      setSyncPed({ ultima: hora(), error: "", errorHora: "", resumen: (res.added || res.updated) ? partes.join(" · ") : "", revisarPedido: cls.revisarPedido, revisarFilas: cls.revisarFilas, enCurso: false });
+    } catch (e) {
+      setSyncPed((s) => ({ ...s, error: String((e && e.message) || e), errorHora: hora(), enCurso: false }));
+    } finally {
+      syncPedRef.current = false;
+    }
+  };
+  // «Revisar cambio del Sheet»: aplicar los valores del Sheet a ese pedido
+  const aplicarCambioSheet = async (item) => {
+    const actual = pedidos.find((p) => p.id === item.id);
+    if (!actual) return;
+    const row = { ...actual, ...item.row, estado: estadoPedido({ ...actual, ...item.row }), syncOrigen: "Sheet", syncFecha: new Date().toISOString(), syncIgnorado: "" };
+    setPedidos((prev) => prev.map((p) => (p.id === item.id ? row : p)));
+    setSyncPed((s) => ({ ...s, revisarPedido: s.revisarPedido.filter((x) => x.id !== item.id) }));
+    await enqueue({ action: "update", sheet: "Pedidos", id: item.id, row });
+    notify("Pedido actualizado con lo del Sheet" + pendSuffix());
+  };
+  // «Mantener lo de la app»: no cambia el pedido; guarda la huella para no volver a avisar
+  const mantenerPedidoApp = async (item) => {
+    const actual = pedidos.find((p) => p.id === item.id);
+    if (!actual) return;
+    const row = { ...actual, syncIgnorado: item.huella };
+    setPedidos((prev) => prev.map((p) => (p.id === item.id ? row : p)));
+    setSyncPed((s) => ({ ...s, revisarPedido: s.revisarPedido.filter((x) => x.id !== item.id) }));
+    await enqueue({ action: "update", sheet: "Pedidos", id: item.id, row });
+    notify("Se mantiene el pedido de la app" + pendSuffix());
+  };
+  // Cuándo se sincroniza: al terminar la carga inicial, cada 15 min con la pestaña
+  // visible y al entrar en Registro de pedidos.
+  useEffect(() => { if (cargaInicial) sincronizarPedidos(); /* eslint-disable-next-line */ }, [cargaInicial]);
+  useEffect(() => {
+    const t = setInterval(() => { if (document.visibilityState === "visible") sincronizarPedidos(); }, 15 * 60 * 1000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line
+  }, []);
+  useEffect(() => { if (cargaInicial && view === "pedidos") sincronizarPedidos(); /* eslint-disable-next-line */ }, [view]);
 
   // Declaraciones de caducados (#14): guardar (local + fila "__declaraciones__" de Catalogo, compartido)
   const guardarDeclaraciones = async (nuevo) => {
@@ -4319,7 +4459,7 @@ export default function App() {
         {view === "prevision" && <Prevision inventarios={inventarios} pedidos={pedidos} consumosGuardados={consumos} onGuardarConsumos={guardarConsumos} />}
         {view === "detector" && <DetectorAlertas onResumen={registrarResumenAlertas} onGuardarCruce={guardarCruce} sheetsConnected={connected} onNombrePaciente={() => notify("⚠️ Posible nombre de paciente detectado y excluido del procesamiento", "crit")} medByV={medByV} />}
         {view === "alertas" && <AlertasView alertas={alertas} onEstado={marcarAlerta} onPedir={pedirDesdeAlerta} />}
-        {view === "pedidos" && <RegistroPedidos pedidos={pedidos} onCreate={crearPedido} onUpdate={actualizarPedido} meds={meds} cnMap={cnMap} cnCatalogo={cnCatalogo} prefill={pedidoPrefill} clearPrefill={() => setPedidoPrefill(null)} config={config} onSaveConfig={guardarConfig} onLeerRegistro={leerRegistroPedidos} onListPedidos={listarPedidosServidor} onConfirmSync={confirmarSyncPedidos} />}
+        {view === "pedidos" && <RegistroPedidos pedidos={pedidos} onCreate={crearPedido} onUpdate={actualizarPedido} meds={meds} cnMap={cnMap} cnCatalogo={cnCatalogo} prefill={pedidoPrefill} clearPrefill={() => setPedidoPrefill(null)} config={config} onSaveConfig={guardarConfig} onLeerRegistro={leerRegistroPedidos} onListPedidos={listarPedidosServidor} onConfirmSync={confirmarSyncPedidos} syncPed={syncPed} onSyncAhora={sincronizarPedidos} onAplicarSheet={aplicarCambioSheet} onMantenerApp={mantenerPedidoApp} />}
         {view === "caducados" && <Caducados caducados={caducados} onCreate={crearCaducado} meds={meds} cnMap={cnMap} declaraciones={declaraciones} onNuevaDeclaracion={nuevaDeclaracion} />}
         {view === "incidencias" && <Incidencias incidencias={incidencias} onCreate={crearIncidencia} onUpdate={actualizarIncidencia} prefill={incPrefill} clearPrefill={() => setIncPrefill(null)} meds={meds} />}
         {view === "configuracion" && <ConfiguracionView config={config} onSave={guardarConfig} cnCatalogo={cnCatalogo} meds={meds} onSaveCn={guardarCnCatalogo} onSaveNiveles={guardarNiveles} />}
@@ -4332,7 +4472,7 @@ export default function App() {
         <Field label="URL del Web App (…/exec)"><input style={inputStyle} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://script.google.com/macros/s/…/exec" /></Field>
         <div style={{ marginTop: 12, fontSize: 12, color: C.sub }}>Estado: {connected ? <Badge level="ok">Conectado</Badge> : <Badge level="warn">Modo local</Badge>} {syncing && "· sincronizando…"} {pendientes > 0 && <Badge level="warn">{pendientes} sin sincronizar</Badge>}</div>
         {DATA_BACKEND === "supabase" && <div style={{ marginTop: 12, background: "#EEF0FF", borderRadius: 10, padding: 12, fontSize: 12, color: C.text }}>
-          Los datos se guardan en <b>Supabase</b>. Esta URL de Apps Script solo se usa para leer el Sheet compartido de pedidos (botón «Sincronizar con el Sheet»).
+          Los datos se guardan en <b>Supabase</b>. Esta URL de Apps Script solo se usa para leer el Sheet compartido de pedidos (sincronización automática y botón «Sincronizar ahora»).
           {rechazadasRead().length > 0 && <div style={{ marginTop: 8, color: C.red, fontWeight: 600 }}>{rechazadasRead().length} cambio(s) rechazados por la base de datos guardados en este equipo para revisión.</div>}
         </div>}
         <div style={{ marginTop: 16, background: "#F3F4F6", borderRadius: 10, padding: 12, fontSize: 12, color: C.text }}>
