@@ -51,14 +51,15 @@ const C = {
   text: "#171717",
   sub: "#57575E",
   muted: "#737379",
-  green: "#15803D",
-  greenBg: "#EBF7EF",
-  yellow: "#A16207",
-  yellowBg: "#FDF6DF",
-  orange: "#C2410C",
-  orangeBg: "#FDF0E7",
-  red: "#C9302C",
-  redBg: "#FCEEEE",
+  // Código de colores de estado: el de siempre (CLAUDE.md §13), sin tocar
+  green: "#16A34A",
+  greenBg: "#DCFCE7",
+  yellow: "#CA8A04",
+  yellowBg: "#FEF9C3",
+  orange: "#EA580C",
+  orangeBg: "#FFEDD5",
+  red: "#DC2626",
+  redBg: "#FEE2E2",
 };
 const FONT_MONO = "var(--ef-mono)";
 
@@ -513,7 +514,7 @@ function Badge({ level, children }) {
   const map = {
     none: { bg: C.raised, fg: C.sub, dot: "#A1A1AA" },
     ok: { bg: C.greenBg, fg: C.green, dot: C.green },
-    warn: { bg: C.yellowBg, fg: C.yellow, dot: "#D9A20B" },
+    warn: { bg: C.yellowBg, fg: C.yellow, dot: C.yellow },
     orange: { bg: C.orangeBg, fg: C.orange, dot: C.orange },
     crit: { bg: C.redBg, fg: C.red, dot: C.red },
     info: { bg: C.accentTint, fg: C.accent, dot: C.accent },
@@ -613,7 +614,7 @@ function StatCard({ icon, label, value, sub, tone }) {
 }
 // Tarjeta de estadística con el valor separado en Orales / Intravenosos
 function SplitStat({ icon, label, oral, iv, tone, className }) {
-  const tones = { crit: C.red, warn: "#D9A20B", ok: C.green, info: C.accent };
+  const tones = { crit: C.red, warn: C.yellow, ok: C.green, info: C.accent };
   const grp = (Icon, txt, v) => (
     <div style={{ minWidth: 0 }}>
       <div style={{ fontSize: 30, fontWeight: 500, color: C.text, letterSpacing: "-0.02em", lineHeight: 1.1 }}><Cifra value={v} /></div>
@@ -757,7 +758,7 @@ function PopDato({ etq, children, mono }) {
   );
 }
 function PopAviso({ tono = "red", children }) {
-  const col = tono === "red" ? { bg: C.redBg, fg: C.red } : { bg: C.yellowBg, fg: "#7A4A06" };
+  const col = tono === "red" ? { bg: C.redBg, fg: C.red } : { bg: C.yellowBg, fg: "#854d0e" };
   return (
     <div style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 12, background: col.bg, color: col.fg, borderRadius: 8, padding: "8px 10px", fontSize: 12, lineHeight: 1.45 }}>
       <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 1 }} /><div>{children}</div>
@@ -1001,7 +1002,7 @@ function InventarioSemanal({ onSaved, avisos, meds, medByV, config, inventarios,
 
       {hayContinuar && (
         <div style={{ background: C.yellowBg, border: `1px solid ${C.yellow}`, borderRadius: 12, padding: "10px 14px", marginBottom: 12, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-          <div style={{ fontSize: 13, color: "#7A4A06", flex: 1 }}>
+          <div style={{ fontSize: 13, color: "#854d0e", flex: 1 }}>
             <b>Inventario rápido a medias</b> · {grupoTxtCorto(grupo).toLowerCase()} · {faseTxt(sesionBorrador[grupo].fase).toLowerCase()} · {Math.min(sesionBorrador[grupo].indice + 1, list.length)}/{list.length}
           </div>
           <button style={btnPrimary} onClick={() => setRapido({ vista: "ficha", fase: sesionBorrador[grupo].fase, indice: Math.min(sesionBorrador[grupo].indice, list.length - 1) })}>Continuar</button>
@@ -2104,7 +2105,7 @@ function estadoPedido(p) {
 const ORDEN_FLUJO = [
   ["Pendiente", C.accent, "En camino"],
   ["Recibido", C.green, "Recepción correcta"],
-  ["Incidencia", "#D9A20B", "Recibido con incidencia"],
+  ["Incidencia", C.yellow, "Recibido con incidencia"],
   ["No servido", C.red, "El proveedor no lo sirve"],
   ["Anulado", "#A1A1AA", "Vale anulado"],
 ];
@@ -2615,12 +2616,12 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
           {ultimaSync && <span>Última sincronización: {fmtStamp(ultimaSync)}</span>}
           {sp.resumen && <span style={{ color: C.text }}>· {sp.resumen}</span>}
           {sp.error && <span style={{ color: C.red, fontWeight: 600 }} title={sp.error}>No se pudo leer el Sheet ({horaCorta(sp.errorHora)})</span>}
-          {nFaltanDatos > 0 && <span style={{ color: "#7A4A06", fontWeight: 600 }} title="Pedidos añadidos desde el Sheet a los que les falta algún dato. Se completan solos cuando se rellena el Sheet.">· {nFaltanDatos} pedido{nFaltanDatos === 1 ? "" : "s"} con datos por completar en el Sheet</span>}
+          {nFaltanDatos > 0 && <span style={{ color: "#854d0e", fontWeight: 600 }} title="Pedidos añadidos desde el Sheet a los que les falta algún dato. Se completan solos cuando se rellena el Sheet.">· {nFaltanDatos} pedido{nFaltanDatos === 1 ? "" : "s"} con datos por completar en el Sheet</span>}
         </div>
       )}
       {nFilasRevisar > 0 && (
         <button type="button" onClick={() => abrirSync({ soloRev: true })}
-          style={{ display: "flex", gap: 8, alignItems: "center", width: "100%", textAlign: "left", marginBottom: 12, padding: "10px 14px", borderRadius: 10, border: `1px solid ${C.yellow}`, background: C.yellowBg, color: "#7A4A06", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
+          style={{ display: "flex", gap: 8, alignItems: "center", width: "100%", textAlign: "left", marginBottom: 12, padding: "10px 14px", borderRadius: 10, border: `1px solid ${C.yellow}`, background: C.yellowBg, color: "#854d0e", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
           <AlertTriangle size={16} /> {nFilasRevisar} fila{nFilasRevisar === 1 ? "" : "s"} del Sheet por revisar
         </button>
       )}
@@ -2643,7 +2644,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
               {pedidosVista.map((p) => {
                 const est = estadoPedido(p);
                 return (
-                  <motion.tr key={p.id} className="ef-row" layout="position" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.25, ease: EASE }}
+                  <motion.tr key={p.id} className="ef-row" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.25, ease: EASE }}
                     style={tocados.includes(p.id) ? { background: C.yellowBg, transition: "background 1.5s" } : undefined}>
                     <td style={td}>{p.vale}</td><td style={td}>{p.cn}</td><td style={{ ...td, minWidth: 200 }}>{p.estupefaciente || (p.estupefacienteSheet ? <span style={{ color: C.sub }} title="Texto del Sheet: sin CN válido no se sabe el Código V">{p.estupefacienteSheet}</span> : "—")}</td>
                     <td style={td}>{p.proveedor}</td><td style={td}>{fmtDate(p.fechaPedido)}</td><td style={td}>{p.udsPedidas}</td>
@@ -2713,7 +2714,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
           <input style={inputStyle} value={f.cn || ""} onChange={(e) => setCn(e.target.value)} placeholder="Se rellena al elegir el estupefaciente" />
           {cnsForV.length > 1 ? (
             <div style={{ marginTop: 6, background: C.yellowBg, border: `1px solid ${C.yellow}`, borderRadius: 8, padding: "8px 10px" }}>
-              <div style={{ fontSize: 12, color: "#7A4A06", marginBottom: 6 }}>⚠ Este medicamento tiene varios CN (según proveedor). Revisa que sea el correcto o elige uno:</div>
+              <div style={{ fontSize: 12, color: "#854d0e", marginBottom: 6 }}>⚠ Este medicamento tiene varios CN (según proveedor). Revisa que sea el correcto o elige uno:</div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 {cnsForV.map((e) => (
                   <button key={e.cn} type="button" onClick={() => elegirCn(e)} style={{ ...microBtn, ...(String(f.cn) === String(e.cn) ? { borderColor: C.accent, background: C.accentTint } : {}) }}>{e.cn} · {e.proveedor || "—"}</button>
@@ -2777,7 +2778,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
           {soloRev && plan.rev.length === 0 && <div style={{ fontSize: 13, color: C.green, fontWeight: 600, margin: "12px 0" }}>Ya no hay filas del Sheet por revisar.</div>}
 
           {plan.rev.length > 0 && <Card style={{ background: C.yellowBg, borderColor: C.yellow, marginBottom: 12 }}>
-            <div style={{ fontWeight: 600, color: "#7A4A06", marginBottom: 8 }}>Para revisar ({plan.rev.length})</div>
+            <div style={{ fontWeight: 600, color: "#854d0e", marginBottom: 8 }}>Para revisar ({plan.rev.length})</div>
             {plan.rev.map((x, i) => (
               <div key={i} style={{ borderTop: i ? `1px solid ${C.yellow}` : "none", padding: "8px 0", fontSize: 13, color: C.text }}>
                 <b>Vale {x.vale || "(vacío)"}</b> — {x.problemas.join("; ")}
@@ -3066,7 +3067,7 @@ function Incidencias({ incidencias, onCreate, onUpdate, prefill, clearPrefill, m
    Usa los mismos datos y el mismo stockLevel que los avisos de reposición.
 --------------------------------------------------------------------------- */
 const fechaCorta = (v) => { const d = toDate(v); return d ? `${d.getDate()} ${MESES_CORTOS[d.getMonth()]}` : String(v || ""); };
-const COLOR_NIVEL = { crit: C.red, warn: "#D9A20B", ok: C.accent };
+const COLOR_NIVEL = { crit: C.red, warn: C.yellow, ok: C.green };
 const numOrNull = (v) => (v === "" || v == null || isNaN(Number(v)) ? null : Number(v));
 
 // Serie de ATHOS REAL por semana para cada Código V (vacío ≠ 0: los vacíos no se dibujan)
@@ -3243,8 +3244,8 @@ function Inicio({ pedidos = [], inventarios, incidencias, alertas, resumenAlerta
   const bajoMin = conNivel.filter((x) => x.sl.level === "crit").map((x) => x.r);
   const bajoMax = conNivel.filter((x) => x.sl.level === "warn").map((x) => x.r);
   const filaPedir = (r, level) => (
-    <div key={r.codigoV} style={{ border: `1px solid ${C.border}`, background: C.card, borderRadius: 10, padding: "8px 12px", marginBottom: 6, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-      <span aria-hidden style={{ width: 7, height: 7, borderRadius: 999, background: level === "crit" ? C.red : "#D9A20B", flexShrink: 0 }} />
+    <div key={r.codigoV} style={{ border: `1px solid ${level === "crit" ? C.red : C.yellow}`, background: level === "crit" ? C.redBg : C.yellowBg, borderRadius: 10, padding: "8px 12px", marginBottom: 6, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+      <span aria-hidden style={{ width: 7, height: 7, borderRadius: 999, background: level === "crit" ? C.red : C.yellow, flexShrink: 0 }} />
       <div style={{ flex: 1, minWidth: 0 }}><span style={{ color: C.text, fontSize: 14 }}>{r.nombre}</span> <span style={{ fontFamily: FONT_MONO, fontSize: 11, color: C.muted }}>{r.codigoV}</span></div>
       <span style={{ fontSize: 12, color: C.muted, whiteSpace: "nowrap", fontFamily: FONT_MONO }}>{r.real} uds</span>
     </div>
@@ -3289,7 +3290,7 @@ function Inicio({ pedidos = [], inventarios, incidencias, alertas, resumenAlerta
       </Card>
 
       {/* HERO: estupefacientes que hay que pedir (#21) */}
-      <Card className="ef-in ef-in-4" style={{ marginBottom: 16 }}>
+      <Card className="ef-in ef-in-4" style={{ marginBottom: 16, borderColor: bajoMin.length ? C.red : bajoMax.length ? C.yellow : C.border }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 6 }}>
           <div style={{ fontSize: 16, fontWeight: 500, color: C.text, display: "flex", gap: 10, alignItems: "center" }}><PackageSearch size={18} color={C.muted} /> Estupefacientes que hay que pedir</div>
           <button style={btnPrimary} onClick={() => goTo("pedidos")}>Ir a pedidos <ArrowRight size={15} /></button>
@@ -3313,7 +3314,7 @@ function Inicio({ pedidos = [], inventarios, incidencias, alertas, resumenAlerta
       </Card>
 
       {/* Previsión: hay que pedir (avisos calculados al cargar, F7) */}
-      <Card className="ef-in ef-in-5" style={{ marginBottom: 16 }}>
+      <Card className="ef-in ef-in-5" style={{ marginBottom: 16, borderColor: avisosPrevision.length ? (avisosPrevision.some((a) => a.nivel === "crit") ? C.red : C.yellow) : C.border }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
           <div style={{ fontSize: 16, fontWeight: 500, color: C.text, display: "flex", gap: 10, alignItems: "center" }}><TrendingDown size={18} color={C.muted} /> Previsión de pedidos</div>
           <button style={btnGhost} onClick={() => goTo("prevision")}>Ver previsión <ArrowRight size={14} /></button>
@@ -4104,7 +4105,7 @@ function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onG
           </div>
           {error && <div style={{ marginTop: 12, color: C.red, fontSize: 13 }}>{error}</div>}
           {!conConsumo.length && (
-            <div style={{ marginTop: 12, background: C.yellowBg, border: `1px solid ${C.yellow}`, color: "#7A4A06", borderRadius: 10, padding: "9px 12px", fontSize: 13, display: "flex", gap: 8, alignItems: "center" }}>
+            <div style={{ marginTop: 12, background: C.yellowBg, border: `1px solid ${C.yellow}`, color: "#854d0e", borderRadius: 10, padding: "9px 12px", fontSize: 13, display: "flex", gap: 8, alignItems: "center" }}>
               <AlertTriangle size={15} /> No hay ningún consumo registrado. Sube el archivo del SADE o introduce al menos un consumo a mano para poder calcular la previsión.
             </div>
           )}
@@ -4225,12 +4226,12 @@ function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onG
 
         <Card style={{ marginBottom: 16 }}>
           {det.sinDatos ? (
-            <div style={{ background: C.yellowBg, border: `1px solid ${C.yellow}`, color: "#7A4A06", borderRadius: 10, padding: "8px 12px", fontSize: 12.5, display: "flex", gap: 7, alignItems: "center" }}>
+            <div style={{ background: C.yellowBg, border: `1px solid ${C.yellow}`, color: "#854d0e", borderRadius: 10, padding: "8px 12px", fontSize: 12.5, display: "flex", gap: 7, alignItems: "center" }}>
               <AlertTriangle size={15} /> No hay inventarios de este medicamento en los últimos 2 meses. Introduce el stock actual abajo para calcular la previsión.
             </div>
           ) : (<>
             {det.pocosDatos && (
-              <div style={{ background: C.yellowBg, border: `1px solid ${C.yellow}`, color: "#7A4A06", borderRadius: 10, padding: "8px 12px", marginBottom: 12, fontSize: 12.5, display: "flex", gap: 7, alignItems: "center" }}>
+              <div style={{ background: C.yellowBg, border: `1px solid ${C.yellow}`, color: "#854d0e", borderRadius: 10, padding: "8px 12px", marginBottom: 12, fontSize: 12.5, display: "flex", gap: 7, alignItems: "center" }}>
                 <AlertTriangle size={15} /> Menos de dos inventarios de este medicamento en los últimos 2 meses: la previsión se calcula desde el único recuento disponible.
               </div>
             )}
@@ -4875,7 +4876,7 @@ export default function App() {
         </nav>
         <div style={{ padding: 12, borderTop: `1px solid ${C.border}` }}>
           <button onClick={() => setOpenSettings(true)} className="ef-nav" style={{ width: "100%", display: "flex", gap: 10, alignItems: "center", height: 40, padding: "0 10px", borderRadius: 8, border: "none", background: "transparent", color: C.sub, cursor: "pointer", fontSize: 13, textAlign: "left" }}>
-            <span aria-hidden style={{ width: 8, height: 8, borderRadius: 999, background: connected ? C.green : "#D9A20B", boxShadow: `0 0 0 3px ${connected ? C.greenBg : C.yellowBg}`, flexShrink: 0, marginLeft: 4 }} />
+            <span aria-hidden style={{ width: 8, height: 8, borderRadius: 999, background: connected ? C.green : C.yellow, boxShadow: `0 0 0 3px ${connected ? C.greenBg : C.yellowBg}`, flexShrink: 0, marginLeft: 4 }} />
             <span style={{ flex: 1 }}>{DATA_BACKEND === "supabase" ? (connected ? "Base de datos conectada" : "Sin base de datos") : (connected ? "Sheets conectado" : "Configurar Sheets")}</span>
             {connected ? <Cloud size={15} color={C.muted} /> : <CloudOff size={15} color={C.muted} />}
           </button>
@@ -4899,7 +4900,7 @@ export default function App() {
           </div>
         )}
         {!connected && (
-          <div style={{ background: C.yellowBg, border: `1px solid ${C.yellow}`, color: "#7A4A06", borderRadius: 12, padding: "10px 14px", marginBottom: 18, fontSize: 13, display: "flex", gap: 8, alignItems: "center" }}>
+          <div style={{ background: C.yellowBg, border: `1px solid ${C.yellow}`, color: "#854d0e", borderRadius: 12, padding: "10px 14px", marginBottom: 18, fontSize: 13, display: "flex", gap: 8, alignItems: "center" }}>
             <CloudOff size={16} /> Modo local: los datos se guardan en este equipo y se sincronizarán con {BACKEND_NOMBRE} cuando haya conexión.
           </div>
         )}
@@ -4941,8 +4942,8 @@ export default function App() {
             <motion.div key={toast.msg + toast.tone} role="status"
               initial={{ opacity: 0, transform: "translateY(12px) scale(0.98)" }} animate={{ opacity: 1, transform: "translateY(0px) scale(1)" }}
               exit={{ opacity: 0, transform: "translateY(6px) scale(0.98)", transition: { duration: 0.16 } }} transition={{ duration: 0.3, ease: EASE }}
-              style={{ display: "flex", gap: 10, alignItems: "center", background: C.indigo, color: "#FAFAFA", padding: "10px 14px", borderRadius: 10, fontSize: 13.5, fontWeight: 500, boxShadow: "0 12px 32px rgba(17,17,17,0.22)", maxWidth: "calc(100vw - 32px)" }}>
-              <span aria-hidden style={{ width: 8, height: 8, borderRadius: 999, flexShrink: 0, background: toast.tone === "crit" ? "#F87171" : toast.tone === "warn" ? "#FBBF24" : "#5EEAD4" }} />
+              style={{ display: "flex", gap: 10, alignItems: "center", background: toast.tone === "crit" ? C.red : toast.tone === "warn" ? C.yellow : C.indigo, color: "#fff", padding: "10px 14px", borderRadius: 10, fontSize: 13.5, fontWeight: 500, boxShadow: "0 12px 32px rgba(17,17,17,0.22)", maxWidth: "calc(100vw - 32px)" }}>
+              <span aria-hidden style={{ width: 8, height: 8, borderRadius: 999, flexShrink: 0, background: toast.tone === "crit" || toast.tone === "warn" ? "#fff" : "#5EEAD4" }} />
               {toast.msg}
             </motion.div>
           )}
