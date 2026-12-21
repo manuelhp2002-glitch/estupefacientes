@@ -2046,6 +2046,9 @@ function DetectorAlertas({ onResumen, onGuardarCruce, sheetsConnected, onNombreP
    4) REGISTRO DE PEDIDOS
 =========================================================================== */
 function estadoPedido(p) {
+  // «Anulado» (vale mal rellenado / anulado, nunca se pidió). En la BD se guarda como
+  // No servido + anulado:true, porque la columna estado solo admite los 4 de siempre.
+  if (p.anulado) return "Anulado";
   if (p.noServido) return "No servido";
   if (p.fechaEntrada) {
     if ((Number(p.udsRecibidas) < Number(p.udsPedidas)) || (p.incidencias && p.incidencias.trim())) return "Incidencia";
@@ -2053,12 +2056,27 @@ function estadoPedido(p) {
   }
   return "Pendiente";
 }
-const estadoBadge = { Pendiente: "info", Recibido: "ok", Incidencia: "warn", "No servido": "crit" };
+const estadoBadge = { Pendiente: "info", Recibido: "ok", Incidencia: "warn", "No servido": "crit", Anulado: "none" };
+// Estado que se GUARDA en la BD (Supabase solo admite Pendiente/Recibido/Incidencia/No servido)
+const estadoBD = (p) => { const e = estadoPedido(p); return e === "Anulado" ? "No servido" : e; };
+// Aviso de datos que faltan en el Sheet (syncFaltan = "cn,fechaPedido,…")
+const ETIQ_FALTA = { cn: "CN", fechaPedido: "fecha de pedido", udsPedidas: "unidades pedidas", proveedor: "proveedor" };
+function avisoFaltan(p) {
+  const f = String((p && p.syncFaltan) || "").split(",").filter(Boolean);
+  if (!f.length) return null;
+  const cnFuera = f.includes("cn") && p.cn; // hay CN pero no está en el catálogo
+  const corto = cnFuera ? `CN ${p.cn} sin catálogo` : `Falta ${f.map((k) => ETIQ_FALTA[k] || k).join(", ")}`;
+  const largo = (cnFuera
+    ? `El CN ${p.cn} no está en el catálogo de CN. Añádelo en Configuración y se completará solo en la próxima sincronización.`
+    : `Falta ${f.map((k) => ETIQ_FALTA[k] || k).join(", ")} en el Sheet de pedidos. Cuando se rellene allí, se completará solo.`)
+    + (f.includes("cn") ? " Mientras tanto este pedido no cuenta para «pedido en curso» ni para el albarán." : "");
+  return { corto, largo };
+}
 // Etiquetas y formato de los cambios mostrados en el drawer de sincronización (F4)
-const ETIQ_CAMPO = { fechaPedido: "F. pedido", udsPedidas: "Pedidas", fechaEntrada: "Entrada", udsRecibidas: "Recibidas", proveedor: "Proveedor", farmaceutico: "Farmacéutico", incidencias: "Incidencias", noServido: "No servido", estado: "Estado" };
+const ETIQ_CAMPO = { cn: "CN", estupefaciente: "Estupefaciente", anulado: "Anulado", fechaPedido: "F. pedido", udsPedidas: "Pedidas", fechaEntrada: "Entrada", udsRecibidas: "Recibidas", proveedor: "Proveedor", farmaceutico: "Farmacéutico", incidencias: "Incidencias", noServido: "No servido", estado: "Estado" };
 function fmtCambioSync(campo, val) {
   if (campo === "fechaPedido" || campo === "fechaEntrada") return val ? fmtDate(val) : "—";
-  if (campo === "noServido") return val ? "Sí" : "No";
+  if (campo === "noServido" || campo === "anulado") return val ? "Sí" : "No";
   if (val === "" || val == null) return "—";
   return String(val);
 }
@@ -2349,6 +2367,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
   const ultimaSync = sp.ultima || (config && config.syncPedidos && config.syncPedidos.ultima) || "";
   const revisarPorId = useMemo(() => Object.fromEntries((sp.revisarPedido || []).map((x) => [x.id, x])), [sp.revisarPedido]);
   const nFilasRevisar = (sp.revisarFilas || []).length;
+  const nFaltanDatos = useMemo(() => pedidos.filter((p) => avisoFaltan(p)).length, [pedidos]);
   const [soloRev, setSoloRev] = useState(false); // drawer abierto solo para las filas a revisar (F21)
 
   const plan = useMemo(() => {
@@ -2451,7 +2470,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
     try {
       if (editando) {
         const upd = { ...f, uds: f.udsPedidas };
-        upd.estado = estadoPedido(upd); // recalcula el estado por si cambian las unidades
+        upd.estado = estadoBD(upd); // recalcula el estado por si cambian las unidades
         await onUpdate(upd);
       } else {
         await onCreate({ id: uid(), ...f, uds: f.udsPedidas, estado: "Pendiente", noServido: false, avisoLlegada: false });
@@ -2469,7 +2488,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
     setSaving(true); setErr("");
     try {
       const upd = { ...openRecep, ...r, noServido: !!r.noServido };
-      upd.estado = estadoPedido(upd);
+      upd.estado = estadoBD(upd);
       await onUpdate(upd); cerrarRecep();
     } catch (e) { setErr("No se pudo guardar la recepción: " + (e && e.message ? e.message : e)); }
     finally { setSaving(false); }
@@ -2497,11 +2516,12 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
           <button style={btnPrimary} onClick={() => setOpenAlbaran(true)} title="Tabla de ayuda para comprobar los pedidos que llegan"><ClipboardCheck size={16} /> Generar albarán</button>
           <button style={btnPrimary} onClick={() => abrirNuevo()}><Plus size={16} /> Nuevo pedido</button>
         </div>} />
-      {(ultimaSync || sp.error || sp.resumen) && (
+      {(ultimaSync || sp.error || sp.resumen || nFaltanDatos > 0) && (
         <div style={{ fontSize: 12, color: C.sub, marginTop: -8, marginBottom: 12, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
           {ultimaSync && <span>Última sincronización: {fmtStamp(ultimaSync)}</span>}
           {sp.resumen && <span style={{ color: C.text }}>· {sp.resumen}</span>}
           {sp.error && <span style={{ color: C.red, fontWeight: 600 }} title={sp.error}>No se pudo leer el Sheet ({horaCorta(sp.errorHora)})</span>}
+          {nFaltanDatos > 0 && <span style={{ color: "#854d0e", fontWeight: 600 }} title="Pedidos añadidos desde el Sheet a los que les falta algún dato. Se completan solos cuando se rellena el Sheet.">· {nFaltanDatos} pedido{nFaltanDatos === 1 ? "" : "s"} con datos por completar en el Sheet</span>}
         </div>
       )}
       {nFilasRevisar > 0 && (
@@ -2522,12 +2542,17 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
                 const est = estadoPedido(p);
                 return (
                   <tr key={p.id} style={tocados.includes(p.id) ? { background: C.yellowBg, transition: "background 1.5s" } : undefined}>
-                    <td style={td}>{p.vale}</td><td style={td}>{p.cn}</td><td style={{ ...td, minWidth: 200 }}>{p.estupefaciente}</td>
+                    <td style={td}>{p.vale}</td><td style={td}>{p.cn}</td><td style={{ ...td, minWidth: 200 }}>{p.estupefaciente || (p.estupefacienteSheet ? <span style={{ color: C.sub }} title="Texto del Sheet: sin CN válido no se sabe el Código V">{p.estupefacienteSheet}</span> : "—")}</td>
                     <td style={td}>{p.proveedor}</td><td style={td}>{fmtDate(p.fechaPedido)}</td><td style={td}>{p.udsPedidas}</td>
                     <td style={td}>{p.udsRecibidas ?? "—"}</td>
                     <td style={td}>
                       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                         <Badge level={estadoBadge[est]}>{est}</Badge>
+                        {avisoFaltan(p) && (
+                          <span title={avisoFaltan(p).largo} style={{ display: "inline-flex", gap: 4, alignItems: "center", fontSize: 11, fontWeight: 600, padding: "2px 8px", borderRadius: 999, whiteSpace: "nowrap", background: C.yellowBg, color: C.yellow }}>
+                            <AlertTriangle size={12} /> {avisoFaltan(p).corto}
+                          </span>
+                        )}
                         {revisarPorId[p.id] && onAplicarSheet && (
                           <Popover ariaLabel={`Revisar cambio del Sheet en el vale ${p.vale}`} triggerTitle="Ver qué cambia en el Sheet"
                             triggerStyle={{ display: "inline-flex", gap: 4, alignItems: "center", fontSize: 11, fontWeight: 600, padding: "2px 8px", borderRadius: 999, cursor: "pointer", border: "none", whiteSpace: "nowrap", background: C.yellowBg, color: C.yellow }}
@@ -2539,7 +2564,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
                     </td>
                     <td style={td}>
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        {est === "Pendiente" ? (
+                        {est === "Anulado" ? null : est === "Pendiente" ? (
                           <>
                             {!p.avisoLlegada && <button style={microBtn} onClick={() => avisar(p)}><Truck size={13} /> Avisar llegada</button>}
                             <button style={{ ...microBtn, background: C.accent, color: "#fff", border: "none" }} onClick={() => { setErr(""); setOpenRecep(p); setR({ fechaEntrada: todayISO(), udsRecibidas: p.udsPedidas }); }}>Recepcionar</button>
@@ -2663,6 +2688,7 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
               <div key={i} style={{ borderTop: i ? `1px solid ${C.border}` : "none", padding: "8px 0", fontSize: 13 }}>
                 <b>Vale {u.vale}</b>
                 <div style={{ fontSize: 12, color: C.sub, marginTop: 2, display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  {!u.cambios.length && <span>Aviso de datos que faltan actualizado</span>}
                   {u.cambios.map((c, j) => <span key={j}>{ETIQ_CAMPO[c.campo] || c.campo}: <s style={{ color: C.red }}>{fmtCambioSync(c.campo, c.de)}</s> → <b>{fmtCambioSync(c.campo, c.a)}</b></span>)}
                 </div>
               </div>
@@ -2673,9 +2699,10 @@ function RegistroPedidos({ pedidos, onCreate, onUpdate, meds, cnMap, cnCatalogo,
             <div style={{ fontWeight: 700, marginBottom: 8 }}>Añadir ({plan.add.length})</div>
             {plan.add.map((a, i) => (
               <div key={i} style={{ borderTop: i ? `1px solid ${C.border}` : "none", padding: "8px 0", fontSize: 13, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                <b>Vale …{String(a.vale).slice(-3)}</b> <span style={{ color: C.sub }}>{a.estupefaciente || "(sin medicamento)"}</span>
+                <b>Vale …{String(a.vale).slice(-3)}</b> <span style={{ color: C.sub }}>{a.estupefaciente || a.estupefacienteSheet || "(sin medicamento)"}</span>
                 <span style={{ color: C.sub }}>· {a.proveedor || "—"} · pedido {fmtDate(a.fechaPedido)}{a.fechaEntrada ? ` · entrada ${fmtDate(a.fechaEntrada)}` : ""} · {a.udsPedidas} uds</span>
-                <Badge level={estadoBadge[a.estado]}>{a.estado}</Badge>
+                <Badge level={estadoBadge[estadoPedido(a)]}>{estadoPedido(a)}</Badge>
+                {avisoFaltan(a) && <Badge level="warn">{avisoFaltan(a).corto}</Badge>}
               </div>
             ))}
           </Card>}
@@ -4364,7 +4391,7 @@ export default function App() {
       if (cls.autoAdd.length || cls.autoUpd.length) res = await confirmarSyncPedidos({ add: cls.autoAdd, upd: cls.autoUpd });
       const partes = [];
       if (res.added) partes.push(`${res.added} pedido${res.added === 1 ? "" : "s"} añadido${res.added === 1 ? "" : "s"}`);
-      if (res.updated) partes.push(`${res.updated} recepci${res.updated === 1 ? "ón actualizada" : "ones actualizadas"}`);
+      if (res.updated) partes.push(`${res.updated} pedido${res.updated === 1 ? " actualizado" : "s actualizados"}`);
       const nRev = cls.revisarPedido.length + cls.revisarFilas.length;
       if (nRev) partes.push(`${nRev} por revisar`);
       setSyncPed({ ultima: hora(), error: "", errorHora: "", resumen: (res.added || res.updated) ? partes.join(" · ") : "", revisarPedido: cls.revisarPedido, revisarFilas: cls.revisarFilas, enCurso: false });
@@ -4378,7 +4405,7 @@ export default function App() {
   const aplicarCambioSheet = async (item) => {
     const actual = pedidos.find((p) => p.id === item.id);
     if (!actual) return;
-    const row = { ...actual, ...item.row, estado: estadoPedido({ ...actual, ...item.row }), syncOrigen: "Sheet", syncFecha: new Date().toISOString(), syncIgnorado: "" };
+    const row = { ...actual, ...item.row, estado: estadoBD({ ...actual, ...item.row }), syncOrigen: "Sheet", syncFecha: new Date().toISOString(), syncIgnorado: "" };
     setPedidos((prev) => prev.map((p) => (p.id === item.id ? row : p)));
     setSyncPed((s) => ({ ...s, revisarPedido: s.revisarPedido.filter((x) => x.id !== item.id) }));
     await enqueue({ action: "update", sheet: "Pedidos", id: item.id, row });
