@@ -40,17 +40,18 @@ import {
 // SOLO para estados. Se conservan las claves de siempre (indigo/indigo2 pasan a ser la
 // tinta oscura y el petróleo oscuro) para no tocar cada uso.
 const C = {
-  indigo: "#18181B",   // tinta (toasts, ejes)
-  indigo2: "#115E59",  // petróleo oscuro (series de gráficas)
-  accent: "#0F766E",   // acento único (acción principal, selección, cifra clave)
-  accentTint: "#E7F3F1",
-  bg: "#FAFAFA",
+  // Paleta de siempre (CLAUDE.md §13): índigo oscuro + acento violeta
+  indigo: "#1E1B4B",
+  indigo2: "#312E81",
+  accent: "#6366F1",
+  accentTint: "#EEF0FF",
+  bg: "#F5F6FA",
   card: "#FFFFFF",
-  raised: "#F4F4F5",
-  border: "#E7E7E9",
-  text: "#171717",
-  sub: "#57575E",
-  muted: "#737379",
+  raised: "#EEF0F6",
+  border: "#E5E7EB",
+  text: "#1F2937",
+  sub: "#6B7280",
+  muted: "#8A8F9C",
   // Código de colores de estado: el de siempre (CLAUDE.md §13), sin tocar
   green: "#16A34A",
   greenBg: "#DCFCE7",
@@ -63,7 +64,14 @@ const C = {
 };
 const FONT_MONO = "var(--ef-mono)";
 
-const dotPattern = { backgroundColor: C.card }; // ya sin patrón de puntos (menú claro)
+const dotPattern = {
+  backgroundColor: C.indigo,
+  backgroundImage: "radial-gradient(rgba(255,255,255,0.10) 1px, transparent 1px)",
+  backgroundSize: "16px 16px",
+};
+// Colores del texto sobre el menú oscuro
+const NAV_TXT = "rgba(255,255,255,0.72)";
+const NAV_LINE = "rgba(255,255,255,0.12)";
 
 /* ---------------------------------------------------------------------------
    CATÁLOGO OFICIAL (Código V) — sección 5 del contexto
@@ -571,7 +579,7 @@ function Drawer({ open, title, onClose, children, footer, wide }) {
 }
 
 const iconBtn = { background: "transparent", border: "none", cursor: "pointer", color: C.muted, padding: 6, borderRadius: 8, display: "inline-flex" };
-const btnPrimary = { background: C.accent, color: "#fff", border: `1px solid ${C.accent}`, height: 36, padding: "0 14px", borderRadius: 9, fontWeight: 500, cursor: "pointer", display: "inline-flex", gap: 8, alignItems: "center", fontSize: 14, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.14), 0 1px 2px rgba(15,118,110,0.25)" };
+const btnPrimary = { background: C.accent, color: "#fff", border: `1px solid ${C.accent}`, height: 36, padding: "0 14px", borderRadius: 9, fontWeight: 500, cursor: "pointer", display: "inline-flex", gap: 8, alignItems: "center", fontSize: 14, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.14), 0 1px 2px rgba(99,102,241,0.30)" };
 const btnGhost = { background: C.card, color: C.text, border: `1px solid ${C.border}`, height: 36, padding: "0 14px", borderRadius: 9, fontWeight: 500, cursor: "pointer", display: "inline-flex", gap: 8, alignItems: "center", fontSize: 14, boxShadow: "0 1px 2px rgba(17,17,17,0.04)" };
 const inputStyle = { width: "100%", height: 38, padding: "0 12px", border: `1px solid ${C.border}`, borderRadius: 9, fontSize: 14, boxSizing: "border-box", color: C.text, background: C.card };
 const labelStyle = { fontSize: 13, fontWeight: 500, color: C.sub, display: "block", marginBottom: 6, marginTop: 16 };
@@ -4357,7 +4365,7 @@ function Marca({ compacta }) {
       </svg>
       <div style={{ minWidth: 0 }}>
         <div style={{ fontSize: compacta ? 15 : 16, fontWeight: 600, letterSpacing: "-0.01em", lineHeight: 1.1 }}>EstupeFarma</div>
-        {!compacta && <div style={{ fontSize: 12, color: C.muted, marginTop: 2 }}>Farmacia · HUNSC</div>}
+        {!compacta && <div style={{ fontSize: 12, color: NAV_TXT, marginTop: 2 }}>Servicio de Farmacia · HUNSC</div>}
       </div>
     </div>
   );
@@ -4822,11 +4830,11 @@ export default function App() {
     <div style={{ display: "flex", flexDirection: isMobile ? "column" : "row", height: "100vh", fontFamily: FONT_APP, background: C.bg, color: C.text }}>
       {/* BARRA SUPERIOR (solo móvil) */}
       {isMobile && (
-        <header style={{ background: C.card, borderBottom: `1px solid ${C.border}`, color: C.text, display: "flex", alignItems: "center", gap: 10, padding: "8px 12px", flexShrink: 0 }}>
-          <button onClick={() => setMenuOpen(true)} aria-label="Abrir menú" style={{ ...iconBtn, color: C.text }}><Menu size={20} /></button>
+        <header style={{ ...dotPattern, color: "#fff", display: "flex", alignItems: "center", gap: 10, padding: "8px 12px", flexShrink: 0 }}>
+          <button onClick={() => setMenuOpen(true)} aria-label="Abrir menú" style={{ ...iconBtn, color: "#fff" }}><Menu size={20} /></button>
           <Marca compacta />
-          {alertasPend > 0 && <span style={{ background: C.accentTint, color: C.accent, borderRadius: 6, fontSize: 11, fontWeight: 500, padding: "1px 7px", fontFamily: FONT_MONO }}>{alertasPend}</span>}
-          <button onClick={() => setOpenSettings(true)} aria-label="Ajustes" style={{ ...iconBtn, marginLeft: "auto" }}>{connected ? <Cloud size={18} /> : <CloudOff size={18} />}</button>
+          {alertasPend > 0 && <span style={{ background: C.accent, color: "#fff", borderRadius: 6, fontSize: 11, fontWeight: 500, padding: "1px 7px", fontFamily: FONT_MONO }}>{alertasPend}</span>}
+          <button onClick={() => setOpenSettings(true)} aria-label="Ajustes" style={{ ...iconBtn, marginLeft: "auto", color: "#fff" }}>{connected ? <Cloud size={18} /> : <CloudOff size={18} />}</button>
         </header>
       )}
 
@@ -4843,11 +4851,11 @@ export default function App() {
         animate={{ transform: "translateX(0%)" }}
         exit={isMobile ? { transform: "translateX(-100%)", transition: { duration: 0.2, ease: EASE } } : undefined}
         transition={{ duration: 0.36, ease: EASE_DRAWER }}
-        style={{ width: 248, background: C.card, borderRight: `1px solid ${C.border}`, color: C.text, display: "flex", flexDirection: "column", flexShrink: 0,
+        style={{ width: 248, ...dotPattern, color: "#fff", display: "flex", flexDirection: "column", flexShrink: 0,
         ...(isMobile ? { position: "fixed", top: 0, left: 0, height: "100%", zIndex: 41, boxShadow: "8px 0 32px rgba(17,17,17,0.12)", maxWidth: "82vw" } : {}) }}>
         <div style={{ padding: "18px 16px 14px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
           <Marca />
-          {isMobile && <button onClick={() => setMenuOpen(false)} aria-label="Cerrar menú" style={iconBtn}><X size={18} /></button>}
+          {isMobile && <button onClick={() => setMenuOpen(false)} aria-label="Cerrar menú" style={{ ...iconBtn, color: "#fff" }}><X size={18} /></button>}
         </div>
         <nav style={{ flex: 1, padding: "4px 10px", overflowY: "auto" }}>
           {NAV.map(([id, label, Icon], i) => {
@@ -4855,33 +4863,33 @@ export default function App() {
             const grupoNuevo = id === "prevision" || id === "pedidos" || id === "configuracion";
             return (
               <React.Fragment key={id}>
-                {grupoNuevo && <div style={{ height: 1, background: C.border, margin: "10px 8px" }} />}
-                <button className={"ef-nav" + (on ? " ef-nav--on" : "")} onClick={() => { setView(id); setMenuOpen(false); }} aria-current={on ? "page" : undefined} style={{
+                {grupoNuevo && <div style={{ height: 1, background: NAV_LINE, margin: "10px 8px" }} />}
+                <button className={"ef-nav-osc" + (on ? " ef-nav--on" : "")} onClick={() => { setView(id); setMenuOpen(false); }} aria-current={on ? "page" : undefined} style={{
                   position: "relative", width: "100%", display: "flex", gap: 10, alignItems: "center", height: 36, padding: "0 10px", marginBottom: 2,
                   borderRadius: 8, border: "none", cursor: "pointer", fontSize: 14, fontWeight: on ? 500 : 400, textAlign: "left",
-                  background: "transparent", color: on ? C.text : C.sub,
+                  background: "transparent", color: on ? "#fff" : NAV_TXT,
                 }}>
                   {on && <motion.span layoutId="nav-activo" transition={{ type: "spring", duration: 0.4, bounce: 0.12 }}
-                    style={{ position: "absolute", inset: 0, borderRadius: 8, background: C.raised, boxShadow: "inset 0 0 0 1px rgba(17,17,17,0.05)" }} />}
+                    style={{ position: "absolute", inset: 0, borderRadius: 8, background: "rgba(255,255,255,0.14)", boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06)" }} />}
                   {on && <motion.span layoutId="nav-barra" transition={{ type: "spring", duration: 0.4, bounce: 0.12 }}
-                    style={{ position: "absolute", left: -10, top: 9, bottom: 9, width: 3, borderRadius: 3, background: C.accent }} />}
-                  <Icon size={17} strokeWidth={1.75} style={{ position: "relative", color: on ? C.accent : C.muted, flexShrink: 0 }} />
+                    style={{ position: "absolute", left: -10, top: 9, bottom: 9, width: 3, borderRadius: 3, background: "#A5B4FC" }} />}
+                  <Icon size={17} strokeWidth={1.75} style={{ position: "relative", color: on ? "#fff" : NAV_TXT, flexShrink: 0 }} />
                   <span style={{ position: "relative", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span>
-                  {id === "inicio" && resumenAlertas && resumenAlertas.criticas > 0 && <span style={{ position: "relative", marginLeft: "auto", background: C.redBg, color: C.red, borderRadius: 6, fontSize: 11, fontWeight: 500, padding: "1px 7px", fontFamily: FONT_MONO }}>{resumenAlertas.criticas}</span>}
-                  {id === "alertas" && alertasPend > 0 && <span style={{ position: "relative", marginLeft: "auto", background: C.accentTint, color: C.accent, borderRadius: 6, fontSize: 11, fontWeight: 500, padding: "1px 7px", fontFamily: FONT_MONO }}>{alertasPend}</span>}
+                  {id === "inicio" && resumenAlertas && resumenAlertas.criticas > 0 && <span style={{ position: "relative", marginLeft: "auto", background: C.red, color: "#fff", borderRadius: 6, fontSize: 11, fontWeight: 500, padding: "1px 7px", fontFamily: FONT_MONO }}>{resumenAlertas.criticas}</span>}
+                  {id === "alertas" && alertasPend > 0 && <span style={{ position: "relative", marginLeft: "auto", background: C.accent, color: "#fff", borderRadius: 6, fontSize: 11, fontWeight: 500, padding: "1px 7px", fontFamily: FONT_MONO }}>{alertasPend}</span>}
                 </button>
               </React.Fragment>
             );
           })}
         </nav>
-        <div style={{ padding: 12, borderTop: `1px solid ${C.border}` }}>
-          <button onClick={() => setOpenSettings(true)} className="ef-nav" style={{ width: "100%", display: "flex", gap: 10, alignItems: "center", height: 40, padding: "0 10px", borderRadius: 8, border: "none", background: "transparent", color: C.sub, cursor: "pointer", fontSize: 13, textAlign: "left" }}>
-            <span aria-hidden style={{ width: 8, height: 8, borderRadius: 999, background: connected ? C.green : C.yellow, boxShadow: `0 0 0 3px ${connected ? C.greenBg : C.yellowBg}`, flexShrink: 0, marginLeft: 4 }} />
+        <div style={{ padding: 12, borderTop: `1px solid ${NAV_LINE}` }}>
+          <button onClick={() => setOpenSettings(true)} className="ef-nav-osc" style={{ width: "100%", display: "flex", gap: 10, alignItems: "center", height: 40, padding: "0 10px", borderRadius: 8, border: `1px solid rgba(255,255,255,0.2)`, background: "transparent", color: "#fff", cursor: "pointer", fontSize: 13, textAlign: "left" }}>
+            <span aria-hidden style={{ width: 8, height: 8, borderRadius: 999, background: connected ? C.green : C.yellow, boxShadow: `0 0 0 3px ${connected ? "rgba(22,163,74,0.25)" : "rgba(202,138,4,0.25)"}`, flexShrink: 0, marginLeft: 4 }} />
             <span style={{ flex: 1 }}>{DATA_BACKEND === "supabase" ? (connected ? "Base de datos conectada" : "Sin base de datos") : (connected ? "Sheets conectado" : "Configurar Sheets")}</span>
-            {connected ? <Cloud size={15} color={C.muted} /> : <CloudOff size={15} color={C.muted} />}
+            {connected ? <Cloud size={15} color={NAV_TXT} /> : <CloudOff size={15} color={NAV_TXT} />}
           </button>
           {pendientes > 0 && (
-            <div style={{ marginTop: 6, fontSize: 12, color: C.yellow, display: "flex", gap: 6, alignItems: "center", padding: "0 10px" }}>
+            <div style={{ marginTop: 6, fontSize: 12, color: "#FCD34D", display: "flex", gap: 6, alignItems: "center", padding: "0 10px" }}>
               <RefreshCw size={12} /> {pendientes} cambio{pendientes > 1 ? "s" : ""} sin sincronizar
             </div>
           )}
@@ -4943,7 +4951,7 @@ export default function App() {
               initial={{ opacity: 0, transform: "translateY(12px) scale(0.98)" }} animate={{ opacity: 1, transform: "translateY(0px) scale(1)" }}
               exit={{ opacity: 0, transform: "translateY(6px) scale(0.98)", transition: { duration: 0.16 } }} transition={{ duration: 0.3, ease: EASE }}
               style={{ display: "flex", gap: 10, alignItems: "center", background: toast.tone === "crit" ? C.red : toast.tone === "warn" ? C.yellow : C.indigo, color: "#fff", padding: "10px 14px", borderRadius: 10, fontSize: 13.5, fontWeight: 500, boxShadow: "0 12px 32px rgba(17,17,17,0.22)", maxWidth: "calc(100vw - 32px)" }}>
-              <span aria-hidden style={{ width: 8, height: 8, borderRadius: 999, flexShrink: 0, background: toast.tone === "crit" || toast.tone === "warn" ? "#fff" : "#5EEAD4" }} />
+              <span aria-hidden style={{ width: 8, height: 8, borderRadius: 999, flexShrink: 0, background: toast.tone === "crit" || toast.tone === "warn" ? "#fff" : "#A5B4FC" }} />
               {toast.msg}
             </motion.div>
           )}

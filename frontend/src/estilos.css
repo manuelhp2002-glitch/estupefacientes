@@ -5,16 +5,16 @@
    Grafito claro + acento azul petróleo. Una sola curva de movimiento.
 ============================================================================= */
 :root {
-  --ef-bg: #fafafa;
+  --ef-bg: #f5f6fa;
   --ef-card: #ffffff;
   --ef-raised: #f4f4f5;
   --ef-line: #e7e7e9;
-  --ef-text: #171717;
+  --ef-text: #1f2937;
   --ef-sub: #57575e;
   --ef-muted: #737379;
-  --ef-accent: #0f766e;
-  --ef-accent-ink: #115e59;
-  --ef-accent-tint: #e7f3f1;
+  --ef-accent: #6366f1;
+  --ef-accent-ink: #4f46e5;
+  --ef-accent-tint: #e0e7ff;
   --ef-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --ef-font: "Geist Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --ef-mono: "Geist Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
@@ -45,7 +45,7 @@ input, select, textarea { transition: border-color 160ms var(--ef-ease), box-sha
 /* Hover solo con ratón (en táctil el hover se queda pegado) */
 @media (hover: hover) and (pointer: fine) {
   .ef-nav:hover:not(.ef-nav--on) { background: rgba(23, 23, 23, 0.04) !important; color: var(--ef-text) !important; }
-  .ef-row:hover > td { background-color: rgba(15, 118, 110, 0.035); }
+  .ef-row:hover > td { background-color: rgba(99, 102, 241, 0.04); }
   .ef-lift { transition: transform 200ms var(--ef-ease), box-shadow 200ms var(--ef-ease), border-color 200ms var(--ef-ease); }
   .ef-lift:hover { border-color: #d9d9dd !important; box-shadow: 0 6px 20px rgba(17, 17, 17, 0.06); }
 }
@@ -84,3 +84,9 @@ tbody td { transition: background-color 160ms var(--ef-ease); }
 /* Inicio: gráfica principal (2/3) + lista de stock (1/3); se apila en pantallas estrechas */
 .ef-hero { display: grid; grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); gap: 16px; }
 @media (max-width: 1100px) { .ef-hero { grid-template-columns: minmax(0, 1fr); } }
+
+/* Menú lateral oscuro (índigo con puntos): hover claro */
+@media (hover: hover) and (pointer: fine) {
+  .ef-nav-osc:hover:not(.ef-nav--on) { background: rgba(255, 255, 255, 0.08) !important; color: #fff !important; }
+}
+.ef-nav-osc:focus-visible { outline-color: #a5b4fc; }
