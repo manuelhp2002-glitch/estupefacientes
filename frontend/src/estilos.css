@@ -90,3 +90,75 @@ tbody td { transition: background-color 160ms var(--ef-ease); }
   .ef-nav-osc:hover:not(.ef-nav--on) { background: rgba(255, 255, 255, 0.08) !important; color: #fff !important; }
 }
 .ef-nav-osc:focus-visible { outline-color: #a5b4fc; }
+
+/* Previsión: una fila por medicamento. Lectura de izquierda a derecha:
+   recuento → SADE → consumo → estimado hoy (el dato principal) → próximos 60 días */
+.ef-prev-cab, .ef-prev-fila { display: grid; grid-template-columns: minmax(0, 1.2fr) 92px 92px 104px 146px minmax(300px, 1.5fr); column-gap: 16px; width: 100%; padding: 0 20px; text-align: left; }
+.ef-prev-cab { background: var(--ef-bg); border-bottom: 1px solid var(--ef-line); font-size: 12px; font-weight: 500; color: var(--ef-muted); }
+.ef-prev-cab > span { padding: 10px 0; white-space: nowrap; }
+.ef-prev-cab > span:nth-child(5) { padding-left: 12px; color: var(--ef-accent-ink); }
+.ef-prev-fila { align-items: stretch; background: transparent; border: 0; border-top: 1px solid var(--ef-line); cursor: pointer; }
+.ef-prev-cab + .ef-prev-fila { border-top: 0; }
+.ef-prev-fila:not(:disabled):active { transform: none; background: var(--ef-raised); }
+.ef-prev-fila:focus-visible { outline-offset: -2px; }
+.ef-prev-med, .ef-prev-pista, .ef-prev-dato { padding: 14px 0; align-self: center; min-width: 0; }
+.ef-prev-dato { display: flex; flex-direction: column; justify-content: center; font-variant-numeric: tabular-nums; }
+.ef-prev-etq { display: none; font-size: 12px; color: var(--ef-muted); margin-bottom: 2px; }
+.ef-prev-val { font-size: 15px; font-weight: 500; color: var(--ef-text); line-height: 1.3; }
+.ef-prev-val small { font-size: 12px; font-weight: 400; color: var(--ef-sub); }
+.ef-prev-nota { font-size: 12px; color: var(--ef-sub); line-height: 1.4; }
+.ef-prev-hoy { align-self: stretch; padding-left: 12px; background: rgba(99, 102, 241, 0.07); }
+.ef-prev-hoy .ef-prev-val { font-size: 24px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; }
+@media (hover: hover) and (pointer: fine) { .ef-prev-fila:hover { background: rgba(99, 102, 241, 0.04); } }
+/* Estrecho: el estimado pasa arriba, junto al nombre, y los tres datos de origen debajo */
+@media (max-width: 1240px) {
+  .ef-prev-cab { display: none; }
+  .ef-prev-fila { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 16px 20px; row-gap: 14px; align-items: start; }
+  .ef-prev-cab + .ef-prev-fila { border-top: 0; }
+  .ef-prev-med, .ef-prev-pista, .ef-prev-dato { padding: 0; align-self: start; }
+  .ef-prev-etq { display: block; }
+  .ef-prev-med { grid-column: 1 / 3; grid-row: 1; }
+  .ef-prev-hoy { grid-column: 3; grid-row: 1; padding: 8px 12px; border-radius: 10px; }
+  .ef-prev-hoy .ef-prev-etq { color: var(--ef-accent-ink); }
+  .ef-prev-pista { grid-column: 1 / -1; }
+}
+@media (max-width: 620px) {
+  .ef-prev-fila { padding: 16px; column-gap: 12px; }
+  .ef-prev-hoy { padding: 8px 10px; }
+  .ef-prev-hoy .ef-prev-val { font-size: 20px; }
+}
+
+/* Previsión: fechas de los datos que alimentan el cálculo */
+.ef-prev-fresco { display: flex; flex-wrap: wrap; margin-left: auto; }
+.ef-prev-fresco > span { padding: 0 16px; border-left: 1px solid #dfe1e8; line-height: 1.35; }
+.ef-prev-fresco > span:first-child { border-left: 0; padding-left: 0; }
+.ef-prev-fresco > span:last-child { padding-right: 0; }
+.ef-prev-fresco small { display: block; font-size: 12px; color: var(--ef-sub); }
+.ef-prev-fresco b { font-weight: 500; color: var(--ef-text); font-size: 13px; }
+@media (max-width: 1240px) { .ef-prev-fresco { margin-left: 0; } }
+
+/* Minigráfica de cada fila */
+.ef-mini-punto { position: absolute; width: 9px; height: 9px; border-radius: 999px; box-sizing: border-box; transform: translate(-50%, -50%); }
+.ef-mini-umbrales { position: relative; height: 56px; font-family: var(--ef-mono); font-size: 12px; }
+.ef-mini-umbrales > span { position: absolute; right: 0; transform: translateY(-50%); line-height: 1; }
+.ef-mini-pie { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; font-size: 12px; color: var(--ef-sub); line-height: 1.4; }
+.ef-mini-pie > span { display: flex; gap: 7px; min-width: 0; }
+.ef-mini-pie i { flex: 0 0 auto; width: 6px; height: 6px; margin-top: 5px; border-radius: 999px; }
+.ef-mini-pie b { font-weight: 600; color: var(--ef-text); white-space: nowrap; }
+.ef-mini-pie b.ya { color: #dc2626; }
+.ef-mini-pie small { display: block; font-size: 12px; }
+
+/* Gráfica del detalle */
+.ef-graf-eje { font-family: var(--ef-mono); font-size: 12px; fill: var(--ef-sub); }
+.ef-graf-umbral { font-family: var(--ef-font); font-size: 12px; font-weight: 500; paint-order: stroke; stroke: #fff; stroke-width: 4px; stroke-linejoin: round; }
+.ef-graf-fecha { font-family: var(--ef-font); font-size: 12px; font-weight: 600; fill: var(--ef-text); paint-order: stroke; stroke: #fff; stroke-width: 4px; stroke-linejoin: round; }
+.ef-graf-hoy { position: absolute; top: 4px; left: 0; min-width: 88px; box-sizing: border-box; padding: 4px 10px; border-radius: 8px; background: var(--ef-accent-ink); color: #fff; font-size: 12px; font-weight: 600; text-align: center; white-space: nowrap; pointer-events: none; font-variant-numeric: tabular-nums; }
+.ef-graf-info { position: absolute; top: 0; left: 0; width: 176px; box-sizing: border-box; padding: 12px; border-radius: 12px; background: #fff; border: 1px solid var(--ef-line); box-shadow: 0 8px 24px rgba(17, 17, 17, 0.1); pointer-events: none; font-variant-numeric: tabular-nums; }
+/* El trazo se descubre de izquierda a derecha una vez, al abrir el medicamento */
+@keyframes ef-trazo { from { clip-path: inset(-20px 100% -20px 0); } to { clip-path: inset(-20px -20px -20px 0); } }
+.ef-graf-trazo { animation: ef-trazo 420ms var(--ef-ease) both; }
+@media (prefers-reduced-motion: reduce) { .ef-graf-trazo { animation: ef-fade 200ms ease both; } }
+
+.ef-prev-det > div { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.ef-prev-det > div > :last-child { flex-grow: 1; }
+@media (max-width: 1100px) { .ef-prev-det > div > :last-child { flex-grow: 0; } }

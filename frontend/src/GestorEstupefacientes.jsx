@@ -10,6 +10,8 @@ import { nombreSinCodigoV, numeroAlbaran, filtrarParaAlbaran } from "./albaran/a
 import { invRowId, tieneValor, soloEnteroNoNeg, estadoInventario, nivelEstado, borradorKey } from "./inventario/inventarioRapido.js";
 import { pedidosEnCursoA, resumenPedidoEnCurso, DIAS_RETRASO_PEDIDO } from "./inventario/pedidoEnCurso.js";
 import { accionesCuadre, fraseAccion, resumenCuadre, ORDEN_TIPO } from "./inventario/comoCuadrar.js";
+import { estimarStock, proyectar, conUmbrales, gastoCalculado, contrastar, UMBRAL_AMARILLO, DESVIO_CONSUMO, DIAS_MIN_CONSUMO } from "./prevision/stockEstimado.js";
+import { reconocerInforme, leerConsumo, leerHistorico, fotosDesdeHistorico } from "./prevision/informesSade.js";
 import {
   Home, ClipboardList, History, ShieldAlert, PackageSearch, CalendarX,
   AlertTriangle, Plus, Save, X, Upload, Search, CheckCircle2, Clock,
@@ -389,6 +391,8 @@ function makeApi(getUrl) {
    cuando hay conexión. El backend deduplica por `id`, así que reenviar la cola es
    idempotente (no duplica filas).
 --------------------------------------------------------------------------- */
+// Solo en local: con ?demo se enseña la Previsión con datos inventados (QUITAR AL INCORPORAR)
+const DEMO = !!(import.meta.env && import.meta.env.DEV) && typeof window !== "undefined" && new URLSearchParams(window.location.search).has("demo");
 const LS = {
   url: "estupefarma.appsScriptUrl",
   outbox: "estupefarma.outbox",
@@ -398,7 +402,7 @@ function lsGet(key, fallback) {
   try { const v = localStorage.getItem(key); return v == null ? fallback : JSON.parse(v); }
   catch { return fallback; }
 }
-function lsSet(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch { /* cuota/privado */ } }
+function lsSet(key, val) { if (DEMO) return; try { localStorage.setItem(key, JSON.stringify(val)); } catch { /* cuota/privado */ } }
 function lsDel(key) { try { localStorage.removeItem(key); } catch { /* noop */ } }
 
 // Base de datos activa: "sheets" (Apps Script, por defecto) o "supabase".
@@ -1851,9 +1855,9 @@ function analizarMovimientos(rows) {
   });
 }
 
-function DetectorAlertas({ onResumen, onGuardarCruce, sheetsConnected, onNombrePaciente, medByV }) {
-  const [libro, setLibro] = useState(null);
-  const [historico, setHistorico] = useState(null);
+function DetectorAlertas({ onResumen, onGuardarCruce, sheetsConnected, onNombrePaciente, medByV, archivos }) {
+  const [libro, setLibro] = useState((archivos && archivos.libro) || null);
+  const [historico, setHistorico] = useState((archivos && archivos.historico) || null);
   const [desde, setDesde] = useState("");
   const [hasta, setHasta] = useState("");
   const [resultado, setResultado] = useState(null);
@@ -3338,7 +3342,7 @@ function Inicio({ pedidos = [], inventarios, incidencias, alertas, resumenAlerta
               <button key={a.codigoV} onClick={() => goTo("prevision")} style={{ textAlign: "left", cursor: "pointer", border: `1px solid ${C.border}`, borderRadius: 10, padding: "8px 11px", background: a.nivel === "crit" ? C.redBg : C.yellowBg }}>
                 <div style={{ fontSize: 13, fontWeight: 600, color: C.text }}>{a.nombre}</div>
                 <div style={{ fontSize: 12, color: C.sub, marginTop: 2 }}><span style={{ fontFamily: FONT_MONO }}>{a.codigoV}</span> · {a.accion} · {a.dias === 0 ? "hoy" : `en ${a.dias} días`}</div>
-                <div style={{ fontSize: 11.5, color: C.sub, marginTop: 2 }}>stock {a.stock} uds · umbral {a.umbral}</div>
+                <div style={{ fontSize: 11.5, color: C.sub, marginTop: 2 }}>stock {a.stock} uds · umbral {a.umbral} · {a.origen}</div>
               </button>
             ))}
           </div>
@@ -3660,12 +3664,8 @@ function ConfiguracionView({ config, onSave, cnCatalogo, meds, onSaveCn, onSaveN
    Badge, Field, GroupFilter3). Sin datos de paciente. El CN no aparece aquí.
 =========================================================================== */
 const DIA = 86400000;
-const VENTANA_DIAS = 62;          // histórico de stock ≈ 2 meses
-const UMBRAL_AMARILLO = 15;       // pedir a laboratorio en menos de 15 días
-const UMBRAL_ROJO = 3;            // pedir a laboratorio en menos de 3 días
 const CONSUMO_CADUCA = 45;        // un consumo con más de 45 días se marca desactualizado
 
-const addDays = (d, n) => new Date(d.getTime() + n * DIA);
 const hoy0 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
 const fmtCorta = (d) => `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
 const fmtLarga = (d) => `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
@@ -3677,21 +3677,6 @@ function parseFechaISO(v) {
   return isNaN(d.getTime()) ? null : d;
 }
 const diasDesde = (iso) => { const d = parseFechaISO(iso); return d ? Math.floor((Date.now() - d.getTime()) / DIA) : null; };
-
-// CONEXIÓN 1 — serie de stock de un medicamento desde la pestaña Inventarios (campo `real`).
-// Solo `real` (recuento físico, la verdad del proyecto); nunca d07/maestro. Últimos 62 días,
-// dedup por día (gana el último), orden ascendente. Sin relleno simulado.
-function historicoDesdeInventarios(codigoV, inventarios) {
-  const corte = Date.now() - VENTANA_DIAS * DIA;
-  const puntos = (inventarios || [])
-    .filter((r) => r.codigoV === codigoV)
-    .map((r) => ({ fecha: parseFechaISO(r.fecha), stock: Number(r.real) }))
-    .filter((p) => p.fecha && isFinite(p.stock) && p.fecha.getTime() >= corte)
-    .sort((a, b) => a.fecha - b.fecha);
-  const porFecha = new Map();
-  puntos.forEach((p) => porFecha.set(p.fecha.toISOString().slice(0, 10), p)); // gana el último del día
-  return [...porFecha.values()].sort((a, b) => a.fecha - b.fecha);
-}
 
 // CONEXIÓN 2 — pedidos en curso (estado Pendiente) de un Código V. Reutiliza estadoPedido y
 // extraerCodigoV; vincula por Código V extraído de p.estupefaciente, nunca por nombre.
@@ -3715,638 +3700,701 @@ function mediaConsumoValida(consumosArr, codigoV) {
   return isFinite(v) && v > 0 ? v : null;
 }
 
-// MOTOR — cruza stock, consumo, umbrales y pedidos. Sin histórico simulado: si hay menos de
-// dos inventarios en la ventana, se proyecta desde el único punto (o desde una corrección
-// manual de stock); si no hay ninguno ni corrección, no se puede prever (sinDatos).
-function preverMedicamento(med, consumoSemanal, ctx) {
-  const { inventarios, pedidos, stockOverride } = ctx;
-  const historico = historicoDesdeInventarios(med.codigoV, inventarios);
-  const pocosDatos = historico.length < 2;
-  const hayOverride = stockOverride != null && stockOverride !== "";
+// MOTOR — cruza stock, consumo, umbrales y pedidos. El stock de hoy se ESTIMA (ver
+// prevision/stockEstimado.js): último recuento + variación del SADE − consumo + recibido.
+// Solo afecta a Previsión; el aviso del inventario semanal sigue mirando el recuento.
+const numConsumo = (v) => { const n = Number(String(v ?? "").replace(",", ".")); return isFinite(n) && n > 0 ? n : null; };
+const nf1 = (n) => Number(n).toLocaleString("es-ES", { maximumFractionDigits: 1 });
+const conSigno = (n) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(Math.round(n)).toLocaleString("es-ES")}`;
 
-  const ultimo = historico.length ? historico[historico.length - 1] : null;
-  let origen = null, stockActual = null;
-  if (ultimo) { stockActual = hayOverride ? Number(stockOverride) : ultimo.stock; origen = { fecha: ultimo.fecha, stock: stockActual }; }
-  else if (hayOverride) { stockActual = Number(stockOverride); origen = { fecha: hoy0(), stock: stockActual }; }
-  const sinDatos = origen == null;
-
-  const consumoDiario = consumoSemanal / 7;
-  const tieneUmbrales = med.max != null && med.min != null && !(med.max === 0 && med.min === 0);
-  const enCurso = pedidosEnCurso(med.codigoV, pedidos);
-  const udsEnCurso = enCurso.reduce((s, p) => s + p.uds, 0);
-
-  const cruce = (umbral) => {
-    if (sinDatos || !tieneUmbrales || consumoDiario <= 0) return null;
-    if (stockActual <= umbral) return { fecha: origen.fecha, yaPasado: true };
-    return { fecha: addDays(origen.fecha, Math.floor((stockActual - umbral) / consumoDiario)), yaPasado: false };
-  };
-  const cruceLab = cruce(med.max);
-  const cruceCofarte = cruce(med.min);
-
-  const historicoPlot = ultimo ? historico : (origen ? [{ fecha: origen.fecha, stock: origen.stock }] : []);
-  const proyeccion = [];
-  if (!sinDatos && consumoDiario > 0) {
-    const semanas = Math.min(Math.max(Math.ceil(stockActual / Math.max(consumoSemanal, 0.001)) + 1, 5), 26);
-    for (let s = 0; s <= semanas; s++) {
-      const stock = Math.max(0, stockActual - consumoSemanal * s);
-      proyeccion.push({ fecha: addDays(origen.fecha, s * 7), stock });
-      if (stock === 0) break; // se corta en 0; sin cola plana
-    }
-  }
-
-  const dias = (c) => c ? Math.round((c.fecha - hoy0().getTime()) / DIA) : null;
-  const dLab = dias(cruceLab), dCof = dias(cruceCofarte);
-
-  let urgencia;
-  if (sinDatos || !tieneUmbrales || consumoDiario <= 0) urgencia = "none";
-  else if (enCurso.length) urgencia = "pedido";
-  else if (cruceLab.yaPasado || dLab < UMBRAL_ROJO) urgencia = "crit";
-  else if (dLab < UMBRAL_AMARILLO) urgencia = "warn";
-  else urgencia = "ok";
-
-  return {
-    med, consumoSemanal, consumoDiario, historico: historicoPlot, proyeccion, origen, pocosDatos, sinDatos,
-    stockActual, tieneUmbrales, cruceLab, cruceCofarte, dLab, dCof, urgencia, enCurso, udsEnCurso,
-  };
+function recepcionesPedidos(pedidos) {
+  return (pedidos || [])
+    .filter((p) => p.fechaEntrada && Number(p.udsRecibidas) > 0 && !["Anulado", "No servido"].includes(estadoPedido(p)))
+    .map((p) => ({ codigoV: extraerCodigoV(p.estupefaciente), fecha: p.fechaEntrada, uds: Number(p.udsRecibidas), vale: p.vale }));
 }
 
-// CONEXIÓN 5 — avisos «hay que pedir» para la pantalla de Inicio. No se avisa de lo que ya
-// tiene pedido en curso, ni de lo que no tiene umbrales/consumo. Orden: días ascendente.
+function preverMedicamento(med, consumoSemanal, { inventarios, pedidos, fotos, stockOverride }) {
+  const est = estimarStock(med.codigoV, { inventarios, fotos, recepciones: recepcionesPedidos(pedidos), consumoDiario: consumoSemanal / 7 });
+  const manual = stockOverride != null && stockOverride !== "";
+  const stockActual = manual ? Number(stockOverride) : est.stock;
+  const enCurso = pedidosEnCurso(med.codigoV, pedidos);
+  const p = proyectar({ stock: stockActual, consumoSemanal, min: med.min, max: med.max, hayPedido: enCurso.length > 0 });
+  return {
+    med, consumoSemanal, est, manual, stockActual, sinDatos: stockActual == null, enCurso,
+    udsEnCurso: enCurso.reduce((s, x) => s + x.uds, 0),
+    // «≈» siempre que no sea el recuento de hoy tal cual
+    aprox: !manual && !(est.base === "recuento" && est.diasGasto === 0),
+    dLab: p.cruceLab ? p.cruceLab.dias : null, dCof: p.cruceCofarte ? p.cruceCofarte.dias : null, ...p,
+  };
+}
+const txtStock = (p) => p.sinDatos ? "—" : `${p.aprox ? "≈ " : ""}${Math.round(p.stockActual).toLocaleString("es-ES")}`;
+// De dónde sale el número, en una línea
+function origenStock(p) {
+  if (p.manual) return "corregido a mano";
+  const { base, recuento, foto } = p.est;
+  const dia = (f) => fmtDiaMes(f).replace(" ", "\u00a0"); // que «21 dic» no se parta entre líneas
+  if (!base) return "sin recuento ni informe en 2 meses";
+  if (base === "sade") return `SADE del ${dia(foto.fecha)}, posible descuadre`;
+  return `contaste ${nf1(recuento.stock)} el ${dia(recuento.fecha)}${base === "recuento+sade" ? ` · SADE\u00a0del\u00a0${dia(foto.fecha)}` : ""}`;
+}
+
+// CONEXIÓN 5 — avisos «hay que pedir» de Previsión, también para Inicio. No se avisa de lo
+// que ya tiene pedido en curso, ni de lo que no tiene umbrales/consumo. Orden: días ascendente.
+const accionPedido = (p) => p.cruceCofarte.yaPasado ? "Pedido urgente a COFARTE" : "Pedir a laboratorio";
 function construirAvisos(previsiones) {
   return previsiones
     .filter((p) => p.tieneUmbrales && !p.enCurso.length && (p.urgencia === "crit" || p.urgencia === "warn"))
     .map((p) => ({
-      codigoV: p.med.codigoV, nombre: p.med.nombre, grupo: p.med.grupo,
-      nivel: p.urgencia,
-      accion: p.cruceCofarte.yaPasado ? "Pedido urgente a COFARTE" : "Pedir a laboratorio",
-      fecha: p.cruceLab.yaPasado ? hoy0() : p.cruceLab.fecha,
-      dias: Math.max(p.dLab, 0), stock: Math.round(p.stockActual), umbral: p.med.max,
+      codigoV: p.med.codigoV, nombre: p.med.nombre, grupo: p.med.grupo, nivel: p.urgencia,
+      accion: accionPedido(p), fecha: p.cruceLab.fecha, dias: p.dLab, stock: txtStock(p), origen: origenStock(p),
+      umbral: p.cruceCofarte.yaPasado ? p.med.min : p.med.max,
     }))
     .sort((a, b) => a.dias - b.dias);
 }
 
 const COLOR_URGENCIA = { crit: C.red, warn: C.yellow, ok: C.green, pedido: C.green, none: C.border };
 
-/* --------- Gráfica SVG (sin dependencias) --------- */
-function suavizar(pts) {
+/* --------- Gráficas de Previsión (SVG, sin dependencias) ---------
+   La línea prevista cambia de color al cruzar cada umbral: verde por encima del máximo,
+   ámbar entre máximo y mínimo (laboratorio) y rojo por debajo del mínimo (COFARTE). */
+const AMBAR_TXT = "#854D0E"; // ámbar legible en texto pequeño
+const nivelStock = (v, med) => v < med.min ? "crit" : v < med.max ? "warn" : "ok";
+let gradSeq = 0;
+function GradUmbral({ id, p, Y, alto }) {
+  const f = (v) => `${Math.min(100, Math.max(0, (Y(v) / alto) * 100))}%`;
+  const paradas = p.tieneUmbrales
+    ? [["0%", C.green], [f(p.med.max), C.green], [f(p.med.max), C.yellow], [f(p.med.min), C.yellow], [f(p.med.min), C.red], ["100%", C.red]]
+    : [["0%", C.accent], ["100%", C.accent]];
+  return <linearGradient id={id} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2={alto}>{paradas.map(([o, c], i) => <stop key={i} offset={o} stopColor={c} />)}</linearGradient>;
+}
+// Curva suave que nunca se pasa de los puntos (monótona): no inventa picos entre recuentos
+function curvaMonotona(pts) {
   if (pts.length < 2) return "";
+  const n = pts.length, m = [], s = [];
+  for (let i = 0; i < n - 1; i++) s.push((pts[i + 1].y - pts[i].y) / ((pts[i + 1].x - pts[i].x) || 1));
+  m.push(s[0]);
+  for (let i = 1; i < n - 1; i++) m.push(s[i - 1] * s[i] <= 0 ? 0 : (2 * s[i - 1] * s[i]) / (s[i - 1] + s[i]));
+  m.push(s[n - 2]);
   let d = `M ${pts[0].x} ${pts[0].y}`;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2;
-    d += ` C ${p1.x + (p2.x - p0.x) / 6} ${p1.y + (p2.y - p0.y) / 6}, ${p2.x - (p3.x - p1.x) / 6} ${p2.y - (p3.y - p1.y) / 6}, ${p2.x} ${p2.y}`;
+  for (let i = 0; i < n - 1; i++) {
+    const h = (pts[i + 1].x - pts[i].x) / 3;
+    d += ` C ${pts[i].x + h} ${pts[i].y + m[i] * h}, ${pts[i + 1].x - h} ${pts[i + 1].y - m[i + 1] * h}, ${pts[i + 1].x} ${pts[i + 1].y}`;
   }
   return d;
 }
 function ticksSinSolape(puntos, sep) {
-  if (!puntos.length) return [];
-  const orden = [...puntos].sort((a, b) => a.x - b.x);
-  const elegidos = [orden[0]];
-  for (let i = 1; i < orden.length - 1; i++) {
-    if (orden[i].x - elegidos[elegidos.length - 1].x >= sep) elegidos.push(orden[i]);
-  }
-  const ultimo = orden[orden.length - 1];
-  if (orden.length > 1) {
-    while (elegidos.length > 1 && ultimo.x - elegidos[elegidos.length - 1].x < sep) elegidos.pop();
-    elegidos.push(ultimo);
-  }
+  const elegidos = [];
+  [...puntos].sort((a, b) => (b.fijo ? 1 : 0) - (a.fijo ? 1 : 0) || a.x - b.x).forEach((p) => { if (elegidos.every((q) => Math.abs(q.x - p.x) >= sep)) elegidos.push(p); });
   return elegidos;
 }
+// Ancho real del contenedor: la letra y los trazos miden siempre lo mismo
+function useAncho() {
+  const ref = useRef(null);
+  const [w, setW] = useState(0);
+  useLayoutEffect(() => {
+    if (!ref.current) return undefined;
+    setW(ref.current.clientWidth);
+    const ro = new ResizeObserver(([e]) => setW(e.contentRect.width));
+    ro.observe(ref.current);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, w];
+}
+
 function Grafica({ p }) {
-  const [hover, setHover] = useState(null);
-  const W = 760, H = 300, ML = 52, MR = 24, MT = 46, MB = 34;
-  const todos = [...p.historico, ...p.proyeccion];
-  if (!todos.length) return null;
+  const [ref, W] = useAncho();
+  const [cursor, setCursor] = useState(null);
+  const [id] = useState(() => "umbral" + (++gradSeq));
+  const estrecho = W < 520;
+  const H = estrecho ? 280 : 340, ML = 48, MR = estrecho ? 12 : 20, MT = 40, MB = 32, base = H - MB;
+  const { recuentos, serieSade, recuento, foto, partida } = p.est;
+  const h0 = hoy0(), diario = p.consumoSemanal / 7;
+  const hoy = { fecha: h0, stock: p.stockActual };
+  const tramo = [recuento, foto && !p.manual ? { fecha: foto.fecha, stock: partida } : null, hoy].filter(Boolean);
+  // Horizonte: hasta agotar el stock, entre 5 y 13 semanas
+  const diasFin = Math.min(91, Math.max(35, Math.ceil(p.stockActual / diario) + 4));
+  const t0 = Math.min(...[...recuentos, ...serieSade, hoy].map((d) => d.fecha.getTime())), t1 = h0.getTime() + diasFin * DIA;
+  const maxDato = Math.max(...[...recuentos, ...serieSade, ...tramo].map((d) => d.stock), p.tieneUmbrales ? p.med.max : 0, 1) * 1.08;
+  const bruto = maxDato / 5, mag = 10 ** Math.floor(Math.log10(bruto)), paso = [1, 2, 2.5, 5, 10].map((k) => k * mag).find((k) => k >= bruto);
+  const maxY = Math.ceil(maxDato / paso) * paso;
+  const X = (t) => ML + ((t - t0) / (t1 - t0)) * (W - ML - MR);
+  const Y = (v) => MT + (1 - v / maxY) * (base - MT);
+  const pt = (d) => ({ ...d, x: X(d.fecha.getTime()), y: Y(d.stock) });
+  const previsto = (dias) => Math.max(0, p.stockActual - diario * dias);
+  const hist = recuentos.map(pt), sade = serieSade.map(pt), est = tramo.map(pt), h = pt(hoy);
+  const dCero = Math.min(diasFin, p.stockActual / diario);
+  const fin = { x: X(h0.getTime() + dCero * DIA), y: Y(previsto(dCero)) };
+  const lineaProy = `M ${h.x} ${h.y} L ${fin.x} ${fin.y}${dCero < diasFin ? ` L ${X(t1)} ${Y(0)}` : ""}`;
+  const cruces = p.tieneUmbrales ? [[p.cruceLab, p.med.max, C.yellow], [p.cruceCofarte, p.med.min, C.red]]
+    .filter(([c]) => c && !c.yaPasado && c.dias <= diasFin)
+    .map(([c, v, color]) => ({ x: X(h0.getTime() + ((p.stockActual - v) / diario) * DIA), y: Y(v), color, txt: fmtDiaMes(c.fecha) })).filter((c) => c.x - h.x > 14) : [];
+  // Los umbrales se rotulan a la derecha, donde la línea ya ha bajado, salvo que un cruce caiga ahí
+  const rotuloDcha = cruces.every((c) => c.x < W - MR - 140);
+  const marcasX = ticksSinSolape([{ ...h, txt: "hoy", fijo: true }, ...hist.map((d) => ({ x: d.x, txt: fmtDiaMes(d.fecha) })),
+    ...Array.from({ length: Math.floor(diasFin / 7) }, (_, i) => { const f = new Date(h0.getFullYear(), h0.getMonth(), h0.getDate() + (i + 1) * 7); return { x: X(f.getTime()), txt: fmtDiaMes(f) }; })], estrecho ? 58 : 68)
+    .filter((d) => d.x <= W - MR - 14 || d.fijo);
 
-  const t0 = todos[0].fecha.getTime(), t1 = todos[todos.length - 1].fecha.getTime();
-  const maxY = Math.max(...todos.map((d) => d.stock), p.tieneUmbrales ? p.med.max : 0) * 1.12 || 10;
-  const X = (t) => ML + ((t - t0) / Math.max(t1 - t0, 1)) * (W - ML - MR);
-  const Y = (v) => MT + (1 - v / maxY) * (H - MT - MB);
-  const mapP = (arr) => arr.map((d) => ({ ...d, x: X(d.fecha.getTime()), y: Y(d.stock) }));
-  const hist = mapP(p.historico), proy = mapP(p.proyeccion);
-  const ticksY = [0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(maxY * f));
-  const hoyX = X(p.origen.fecha.getTime());
-  const marcasX = ticksSinSolape([...hist, ...proy.slice(1)], 54);
-
-  const marca = (cruce, color, texto, fila) => {
-    if (!cruce || cruce.yaPasado) return null;
-    const xr = X(cruce.fecha.getTime());
-    const x = Math.min(Math.max(xr, ML + 46), W - MR - 46);
-    const y = fila === 0 ? 4 : 23;
-    return (
-      <g>
-        <line x1={xr} y1={MT} x2={xr} y2={H - MB} stroke={color} strokeWidth="1.3" strokeDasharray="3 4" opacity="0.8" />
-        <rect x={x - 45} y={y} width="90" height="16" rx="8" fill={color} />
-        <text x={x} y={y + 11.5} textAnchor="middle" fontSize="10" fontWeight="600" fill="#fff">{texto} {fmtCorta(cruce.fecha)}</text>
-      </g>
-    );
+  const mover = (e) => {
+    const r = ref.current.getBoundingClientRect(), x = e.clientX - r.left;
+    if (x < ML - 8 || x > W) return setCursor(null);
+    const dias = Math.round((t0 + ((x - ML) / (W - ML - MR)) * (t1 - t0) - h0.getTime()) / DIA);
+    if (dias > 0) { const n = Math.min(dias, diasFin), f = new Date(h0.getFullYear(), h0.getMonth(), h0.getDate() + n); return setCursor({ ...pt({ fecha: f, stock: previsto(n) }), tipo: `Previsto, dentro de ${n} ${n === 1 ? "día" : "días"}` }); }
+    const cand = [...hist.map((d) => ({ ...d, tipo: "Recuento" })), ...sade.map((d) => ({ ...d, tipo: "Stock SADE" })), { ...h, tipo: p.aprox ? "Estimado hoy" : "Hoy" }];
+    return setCursor(cand.reduce((a, b) => Math.abs(b.x - x) < Math.abs(a.x - x) ? b : a));
   };
+  const niv = cursor && p.tieneUmbrales ? nivelStock(cursor.stock, p.med) : null;
 
   return (
-    <div style={{ position: "relative", maxWidth: 860, margin: "0 auto" }}>
-      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }} role="img"
-        aria-label={`Evolución de stock de ${p.med.nombre} con previsión de consumo`}>
-        {ticksY.map((v, i) => (
-          <g key={i}>
-            <line x1={ML} y1={Y(v)} x2={W - MR} y2={Y(v)} stroke={C.border} strokeWidth="1" />
-            <text x={ML - 8} y={Y(v) + 3.5} textAnchor="end" fontSize="10" fill={C.sub}>{v}</text>
-          </g>
-        ))}
-        <rect x={hoyX} y={MT} width={Math.max(W - MR - hoyX, 0)} height={H - MT - MB} fill={C.accent} opacity="0.04" />
-        <line x1={hoyX} y1={MT} x2={hoyX} y2={H - MB} stroke={C.indigo2} strokeWidth="1.5" />
-        <text x={hoyX - 6} y={H - MB - 7} textAnchor="end" fontSize="9.5" fontWeight="600" fill={C.indigo2} opacity="0.8">último recuento</text>
-        {p.tieneUmbrales && (
-          <>
-            <line x1={ML} y1={Y(p.med.max)} x2={W - MR} y2={Y(p.med.max)} stroke={C.yellow} strokeWidth="1.3" strokeDasharray="6 5" />
-            <text x={ML + 3} y={Y(p.med.max) - 5} fontSize="9.5" fontWeight="600" fill={C.yellow}>umbral laboratorio · {p.med.max}</text>
-            <line x1={ML} y1={Y(p.med.min)} x2={W - MR} y2={Y(p.med.min)} stroke={C.red} strokeWidth="1.3" strokeDasharray="6 5" />
-            <text x={ML + 3} y={Y(p.med.min) - 5} fontSize="9.5" fontWeight="600" fill={C.red}>umbral COFARTE · {p.med.min}</text>
-          </>
+    <div>
+      <div style={{ display: "flex", gap: "8px 20px", flexWrap: "wrap", fontSize: 12, color: C.sub, marginBottom: 8 }}>
+        <span style={leyenda}><i style={{ width: 8, height: 8, borderRadius: 999, background: C.indigo2 }} />Recuento</span>
+        {serieSade.length > 0 && <span style={leyenda}><i style={{ width: 7, height: 7, border: `1.5px solid ${C.sub}`, borderRadius: 1, transform: "rotate(45deg)" }} />Stock SADE</span>}
+        <span style={leyenda}><i style={{ display: "inline-flex", borderRadius: 2, overflow: "hidden" }}>{[C.green, C.yellow, C.red].map((c) => <i key={c} style={{ width: 8, height: 3, background: c }} />)}</i>Previsto con el consumo medio</span>
+      </div>
+      <div ref={ref} style={{ position: "relative", height: H, touchAction: "pan-y" }} onPointerMove={mover} onPointerDown={mover} onPointerLeave={() => setCursor(null)}>
+        {W > 0 && (
+          <svg width={W} height={H} style={{ display: "block", overflow: "visible" }} role="img"
+            aria-label={`${p.med.nombre}: ${txtStock(p)} unidades hoy${p.tieneUmbrales ? `, máximo ${p.med.max} y mínimo ${p.med.min}` : ""}`}>
+            <defs>
+              <GradUmbral id={id} p={p} Y={Y} alto={H} />
+              <linearGradient id={id + "a"} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={C.indigo2} stopOpacity="0.14" /><stop offset="100%" stopColor={C.indigo2} stopOpacity="0" /></linearGradient>
+            </defs>
+            {Array.from({ length: Math.round(maxY / paso) + 1 }, (_, i) => i * paso).map((v) => (
+              <g key={v}>
+                <line x1={ML} y1={Y(v)} x2={W - MR} y2={Y(v)} stroke={v === 0 ? "#D4D6DE" : "#EEEFF3"} />
+                <text x={ML - 10} y={Y(v) + 4} textAnchor="end" className="ef-graf-eje">{nf1(v)}</text>
+              </g>
+            ))}
+            {p.tieneUmbrales && [[p.med.max, C.yellow, AMBAR_TXT, "Máximo"], [p.med.min, C.red, "#B91C1C", "Mínimo"]].map(([v, color, txt, t], i) => {
+              const junto = i === 1 && Y(p.med.min) - Y(p.med.max) < 18; // si los umbrales están muy juntos, el mínimo se rotula por debajo
+              return (
+                <g key={t}>
+                  <line x1={ML} y1={Y(v)} x2={W - MR} y2={Y(v)} stroke={color} strokeOpacity="0.7" strokeDasharray="2 4" strokeLinecap="round" />
+                  <text x={rotuloDcha ? W - MR : ML + 6} textAnchor={rotuloDcha ? "end" : "start"} y={Y(v) + (junto ? 14 : -6)} className="ef-graf-umbral" fill={txt}>{t} {nf1(v)}</text>
+                </g>
+              );
+            })}
+            <g className="ef-graf-trazo">
+              {est.length > 1 && hist.length > 1 && <path d={`${curvaMonotona(hist)} ${est.slice(1).map((d) => `L ${d.x} ${d.y}`).join(" ")} L ${h.x} ${base} L ${hist[0].x} ${base} Z`} fill={`url(#${id}a)`} />}
+              <path d={`${lineaProy} L ${dCero < diasFin ? X(t1) : fin.x} ${base} L ${h.x} ${base} Z`} fill={`url(#${id})`} opacity="0.09" />
+              {hist.length > 1 && <path d={curvaMonotona(hist)} fill="none" stroke={C.indigo2} strokeWidth="2.25" strokeLinecap="round" />}
+              {est.length > 1 && <path d={est.map((d, i) => `${i ? "L" : "M"} ${d.x} ${d.y}`).join(" ")} fill="none" stroke={C.indigo2} strokeWidth="2" strokeDasharray="0.1 5" strokeLinecap="round" />}
+              <path d={lineaProy} fill="none" stroke={`url(#${id})`} strokeWidth="2.75" strokeLinecap="round" strokeLinejoin="round" />
+            </g>
+            <line x1={h.x} y1={MT - 8} x2={h.x} y2={base} stroke={C.accent} strokeOpacity="0.35" />
+            {sade.map((d, i) => <rect key={`s${i}`} x={d.x - 3.5} y={d.y - 3.5} width="7" height="7" rx="1" transform={`rotate(45 ${d.x} ${d.y})`} fill={C.card} stroke={C.sub} strokeWidth="1.5" />)}
+            {hist.map((d, i) => <circle key={`h${i}`} cx={d.x} cy={d.y} r="3.5" fill={C.indigo2} stroke={C.card} strokeWidth="1.5" />)}
+            {cruces.map((c) => <g key={c.color}>
+              <circle cx={c.x} cy={c.y} r="5" fill={C.card} stroke={c.color} strokeWidth="2.5" />
+              <text x={Math.min(c.x + 10, W - MR - 40)} y={c.y - 9} className="ef-graf-fecha">{c.txt}</text>
+            </g>)}
+            {marcasX.map((d) => <text key={d.txt + d.x} x={d.x} y={H - 8} textAnchor="middle" className="ef-graf-eje" style={d.fijo ? { fill: "#4F46E5", fontWeight: 600 } : undefined}>{d.txt}</text>)}
+            <circle cx={h.x} cy={h.y} r="6" fill={C.accent} stroke={C.card} strokeWidth="2.5" />
+            {cursor && <g pointerEvents="none">
+              <line x1={cursor.x} y1={MT - 8} x2={cursor.x} y2={base} stroke={C.text} strokeOpacity="0.25" />
+              <circle cx={cursor.x} cy={cursor.y} r="5" fill={C.text} stroke={C.card} strokeWidth="2" />
+            </g>}
+          </svg>
         )}
-        {marca(p.cruceLab, C.yellow, "laboratorio", 0)}
-        {marca(p.cruceCofarte, C.red, "COFARTE", 1)}
-        {proy.length > 1 && <path d={proy.map((d, i) => `${i ? "L" : "M"} ${d.x} ${d.y}`).join(" ")} fill="none" stroke={C.accent} strokeWidth="2.2" strokeDasharray="7 5" strokeLinecap="round" />}
-        <path d={suavizar(hist)} fill="none" stroke={C.indigo2} strokeWidth="2.4" strokeLinecap="round" />
-        {proy.slice(1).map((d, i) => (
-          <circle key={`p${i}`} cx={d.x} cy={d.y} r="4" fill="#fff" stroke={C.accent} strokeWidth="2"
-            onMouseEnter={() => setHover({ ...d, tipo: "Previsto" })} onMouseLeave={() => setHover(null)} style={{ cursor: "pointer" }} />
-        ))}
-        {hist.map((d, i) => (
-          <circle key={`h${i}`} cx={d.x} cy={d.y} r="4.2" fill={C.indigo2} stroke="#fff" strokeWidth="1.6"
-            onMouseEnter={() => setHover({ ...d, tipo: "Inventario" })} onMouseLeave={() => setHover(null)} style={{ cursor: "pointer" }} />
-        ))}
-        <line x1={ML} y1={H - MB} x2={W - MR} y2={H - MB} stroke={C.indigo} strokeWidth="1.6" />
-        {marcasX.map((d, i) => (
-          <text key={i} x={d.x} y={H - MB + 14} textAnchor="middle" fontSize="9.5" fill={C.sub}>{fmtCorta(d.fecha)}</text>
-        ))}
-      </svg>
-      {hover && (
-        <div style={{
-          position: "absolute", left: `${(hover.x / W) * 100}%`, top: `${(hover.y / H) * 100}%`,
-          transform: "translate(-50%, -132%)", background: C.indigo, color: "#fff", padding: "5px 9px",
-          borderRadius: 8, fontSize: 11.5, fontWeight: 600, whiteSpace: "nowrap", pointerEvents: "none",
-        }}>{hover.tipo} · {fmtLarga(hover.fecha)} · {Math.round(hover.stock)} uds</div>
+        {W > 0 && !cursor && (
+          <div className="ef-graf-hoy" style={{ transform: `translate(${Math.min(Math.max(h.x - 44, ML), W - MR - 92)}px, 0px)` }}>{txtStock(p)} hoy</div>
+        )}
+        {cursor && (
+          <div className="ef-graf-info" style={{ transform: `translate(${cursor.x > W - 200 ? cursor.x - 188 : cursor.x + 12}px, 0px)` }}>
+            <div style={{ fontSize: 12, color: C.sub }}>{fmtConDia(cursor.fecha)}</div>
+            <div style={{ fontSize: 20, fontWeight: 600, color: C.text, margin: "2px 0" }}>{nf1(Math.round(cursor.stock))} <span style={{ fontSize: 12, fontWeight: 400, color: C.sub }}>uds</span></div>
+            <div style={{ fontSize: 12, color: C.sub }}>{cursor.tipo}</div>
+            {niv && <div style={{ marginTop: 8 }}><Badge level={niv}>{niv === "crit" ? "Bajo mínimo" : niv === "warn" ? "Bajo máximo" : "Sobre el máximo"}</Badge></div>}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+const leyenda = { display: "inline-flex", gap: 8, alignItems: "center" };
+
+// Excel → hojas como filas. Se lee en el navegador; el archivo no se envía a ningún sitio.
+async function leerHojasExcel(file) {
+  const wb = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: false });
+  return wb.SheetNames.map((nombre) => ({ nombre, filas: XLSX.utils.sheet_to_json(wb.Sheets[nombre], { header: 1, defval: "", raw: true }) }));
+}
+
+// Minigráfica de cada fila: últimas 4 semanas y próximos 60 días, con los dos umbrales
+const HORIZONTE = 60, PASADO = 28;
+const etqCruce = (c) => c.yaPasado ? "ya" : c.dias === 0 ? "hoy" : `${fmtDiaMes(c.fecha)}${c.dias <= HORIZONTE ? ` · ${c.dias} d` : ""}`;
+function MiniPrevision({ p }) {
+  const [id] = useState(() => "mini" + (++gradSeq));
+  const { max, min } = p.med, h0 = hoy0().getTime(), diario = p.consumoSemanal / 7;
+  const X = (dias) => ((dias + PASADO) / (PASADO + HORIZONTE)) * 100;
+  const pasado = [...p.est.recuentos.map((r) => ({ d: (r.fecha.getTime() - h0) / DIA, v: r.stock })).filter((r) => r.d >= -PASADO && r.d < 0), { d: 0, v: p.stockActual }];
+  const techo = Math.max(...pasado.map((r) => r.v), max) * 1.12;
+  const Y = (v) => 4 + (1 - v / techo) * 92;
+  const dCero = Math.min(HORIZONTE, p.stockActual / diario), vFin = Math.max(0, p.stockActual - diario * HORIZONTE);
+  const linea = `M ${X(0)} ${Y(p.stockActual)} L ${X(dCero)} ${Y(vFin)}${dCero < HORIZONTE ? ` L 100 ${Y(0)}` : ""}`;
+  // Rótulos de umbral en HTML: separación mínima para que no se pisen
+  const yMax = Y(max), yMin = Math.max(Y(min), yMax + 24);
+  const cruces = [[p.cruceLab, max, C.yellow], [p.cruceCofarte, min, C.red]].filter(([c, v]) => { const d = (p.stockActual - v) / diario; return !c.yaPasado && d >= 3 && d <= HORIZONTE; });
+  return (
+    <div>
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) auto", gap: 8 }} role="img"
+        aria-label={`Máximo ${max}, mínimo ${min}. Laboratorio: ${etqCruce(p.cruceLab)}. COFARTE: ${etqCruce(p.cruceCofarte)}`}>
+        <div style={{ position: "relative", height: 56 }}>
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" style={{ width: "100%", height: "100%", display: "block", overflow: "visible" }} aria-hidden>
+            <defs><GradUmbral id={id} p={p} Y={Y} alto={100} /></defs>
+            <line x1="0" x2="100" y1={yMax} y2={yMax} stroke={C.yellow} strokeOpacity="0.65" strokeDasharray="2 3" vectorEffect="non-scaling-stroke" />
+            <line x1="0" x2="100" y1={Y(min)} y2={Y(min)} stroke={C.red} strokeOpacity="0.55" strokeDasharray="2 3" vectorEffect="non-scaling-stroke" />
+            <path d={`${linea} L ${X(dCero < HORIZONTE ? HORIZONTE : dCero)} 96 L ${X(0)} 96 Z`} fill={`url(#${id})`} opacity="0.12" />
+            {pasado.length > 1 && <path d={curvaMonotona(pasado.map((r) => ({ x: X(r.d), y: Y(r.v) })))} fill="none" stroke={C.indigo2} strokeOpacity="0.55" strokeWidth="1.5" strokeLinecap="round" vectorEffect="non-scaling-stroke" />}
+            <path d={linea} fill="none" stroke={`url(#${id})`} strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+          </svg>
+          {cruces.map(([, v, color]) => <i key={color} className="ef-mini-punto" style={{ left: `${X((p.stockActual - v) / diario)}%`, top: `${Y(v)}%`, background: C.card, border: `2px solid ${color}` }} />)}
+          <i className="ef-mini-punto" style={{ left: `${X(0)}%`, top: `${Y(p.stockActual)}%`, background: C.accent, border: `2px solid ${C.card}`, width: 11, height: 11 }} />
+        </div>
+        <div className="ef-mini-umbrales" aria-hidden>
+          <span style={{ top: `${yMax}%`, color: AMBAR_TXT }}>{nf1(max)}</span>
+          <span style={{ top: `${yMin}%`, color: "#B91C1C" }}>{nf1(min)}</span>
+          <span style={{ position: "static", visibility: "hidden", transform: "none" }}>{nf1(max)}</span>
+        </div>
+      </div>
+      <div className="ef-mini-pie">
+        <span><i style={{ background: C.yellow }} /><span>Laboratorio <b className={p.cruceLab.yaPasado ? "ya" : ""}>{etqCruce(p.cruceLab)}</b><small>por debajo de {nf1(max)}</small></span></span>
+        <span><i style={{ background: C.red }} /><span>COFARTE <b className={p.cruceCofarte.yaPasado ? "ya" : ""}>{etqCruce(p.cruceCofarte)}</b><small>por debajo de {nf1(min)}</small></span></span>
+      </div>
+    </div>
+  );
+}
+
+// Umbrales del medicamento y dónde está el stock de hoy respecto a ellos
+function UmbralesPedido({ p }) {
+  const { max, min } = p.med;
+  if (!p.tieneUmbrales) return <Card><div style={tituloCard}>Umbrales de pedido</div><div style={{ fontSize: 13, color: C.sub }}>Este medicamento no tiene niveles de pedido. Se ponen en Configuración.</div></Card>;
+  const techo = Math.max(max * 1.2, (p.stockActual || 0) * 1.05), pct = (v) => Math.min(100, (v / techo) * 100);
+  const falta = p.stockActual == null ? 0 : Math.ceil(max - p.stockActual);
+  const filas = [["Máximo", max, "Por debajo, pedir a laboratorio", p.cruceLab, C.yellow], ["Mínimo", min, "Por debajo, urgente a COFARTE", p.cruceCofarte, C.red]];
+  return (
+    <Card>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "baseline", flexWrap: "wrap" }}>
+        <div style={tituloCard}>Umbrales de pedido</div>
+        {falta > 0 && <span style={{ fontSize: 13, color: C.sub }}>Faltan <b style={{ fontWeight: 600, color: C.text }}>{nf1(falta)} uds</b> para el máximo{p.udsEnCurso > 0 ? `, ${nf1(p.udsEnCurso)} en camino` : ""}</span>}
+      </div>
+      {p.stockActual != null && (
+        <div style={{ position: "relative", height: 12, margin: "32px 0 8px" }}>
+          <div style={{ position: "absolute", inset: 0, borderRadius: 6, overflow: "hidden", display: "flex" }}>
+            <span style={{ width: `${pct(min)}%`, background: C.redBg }} /><span style={{ width: `${pct(max) - pct(min)}%`, background: C.yellowBg }} /><span style={{ flex: 1, background: C.greenBg }} />
+          </div>
+          {[[min, C.red], [max, C.yellow]].map(([v, c]) => <span key={c} style={{ position: "absolute", left: `calc(${pct(v)}% - 1px)`, top: -4, bottom: -4, width: 2, borderRadius: 1, background: c }} />)}
+          <span style={{ position: "absolute", left: `${pct(p.stockActual)}%`, top: "50%", width: 18, height: 18, margin: "-9px 0 0 -9px", borderRadius: 999, background: C.accent, border: `3px solid ${C.card}`, boxShadow: "0 1px 4px rgba(17,17,17,0.25)", boxSizing: "border-box" }} />
+          <span style={{ position: "absolute", left: `clamp(28px, ${pct(p.stockActual)}%, calc(100% - 28px))`, top: -26, transform: "translateX(-50%)", fontSize: 12, fontWeight: 600, color: "#4F46E5", whiteSpace: "nowrap" }}>{txtStock(p)}</span>
+        </div>
       )}
-      <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: C.sub, marginTop: 4, paddingLeft: 4 }}>
-        <span><span style={{ display: "inline-block", width: 10, height: 10, borderRadius: 999, background: C.indigo2, marginRight: 5, verticalAlign: -1 }} />Stock de los inventarios semanales</span>
-        <span><span style={{ display: "inline-block", width: 10, height: 10, borderRadius: 999, background: "#fff", border: `2px solid ${C.accent}`, marginRight: 5, verticalAlign: -1 }} />Previsión según consumo medio</span>
+      <div style={{ marginTop: 12 }}>
+        {filas.map(([t, v, desc, c, color], i) => (
+          <div key={t} style={{ display: "grid", gridTemplateColumns: "8px minmax(72px,auto) minmax(0,1fr)", gap: 12, alignItems: "center", padding: "12px 0", borderTop: i ? `1px solid ${C.border}` : 0 }}>
+            <span style={{ width: 8, height: 8, borderRadius: 999, background: color }} />
+            <span><span style={{ display: "block", fontSize: 12, color: C.sub }}>{t}</span><span style={{ fontSize: 20, fontWeight: 600, color: C.text, fontVariantNumeric: "tabular-nums" }}>{nf1(v)}</span></span>
+            <span style={{ fontSize: 13, color: C.sub, textAlign: "right" }}>{desc}<b style={{ display: "block", fontWeight: 600, color: c && c.yaPasado ? C.red : C.text, marginTop: 2 }}>{!c ? "sin previsión" : c.yaPasado ? "Ya" : c.dias === 0 ? "Hoy" : `${fmtConDia(c.fecha)}, en ${c.dias} ${c.dias === 1 ? "día" : "días"}`}</b></span>
+          </div>
+        ))}
       </div>
-    </div>
+    </Card>
   );
 }
-function Mini({ p }) {
-  const w = 132, h = 42;
-  const todos = [...p.historico, ...p.proyeccion];
-  if (!todos.length) return null;
-  const t0 = todos[0].fecha.getTime(), t1 = todos[todos.length - 1].fecha.getTime();
-  const maxY = Math.max(...todos.map((d) => d.stock), 1) * 1.1;
-  const X = (t) => ((t - t0) / Math.max(t1 - t0, 1)) * w;
-  const Y = (v) => 3 + (1 - v / maxY) * (h - 6);
-  const l = (arr) => arr.map((d, i) => `${i ? "L" : "M"} ${X(d.fecha.getTime())} ${Y(d.stock)}`).join(" ");
+const tituloCard = { fontWeight: 600, fontSize: 15, color: C.text };
+
+// Las columnas siguen el razonamiento: qué contaste → qué dice el SADE → qué se gasta → qué queda
+const COLS_PREV = ["Medicamento", "Último recuento", "Stock SADE", "Consumo", "Estimado hoy", `Umbrales y próximos ${HORIZONTE} días`];
+function CabeceraPrevision() {
+  return <div className="ef-prev-cab" aria-hidden>{COLS_PREV.map((t) => <span key={t}>{t}</span>)}</div>;
+}
+function DatoPrev({ etq, valor, uds, nota, nota2, hoy }) {
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} width={w} height={h} aria-hidden="true">
-      {p.tieneUmbrales && <line x1="0" y1={Y(p.med.min)} x2={w} y2={Y(p.med.min)} stroke={C.red} strokeWidth="1" strokeDasharray="3 3" opacity="0.6" />}
-      <path d={l(p.historico)} fill="none" stroke={C.indigo2} strokeWidth="2" />
-      <path d={l(p.proyeccion)} fill="none" stroke={C.accent} strokeWidth="2" strokeDasharray="4 3" />
-    </svg>
+    <span className={"ef-prev-dato" + (hoy ? " ef-prev-hoy" : "")}>
+      <span className="ef-prev-etq">{etq}</span>
+      <span className="ef-prev-val">{valor}{uds && <small> {uds}</small>}</span>
+      {nota && <span className="ef-prev-nota">{nota}</span>}
+      {nota2 && <span className="ef-prev-nota">{nota2}</span>}
+    </span>
+  );
+}
+function FilaPrevision({ p, onClick }) {
+  const { base, recuento, foto, serieSade } = p.est;
+  const sade = serieSade[serieSade.length - 1];
+  const descuadre = base === "recuento+sade" ? recuento.stock - recuento.d07 : 0;
+  const pedir = p.urgencia === "crit" || p.urgencia === "warn";
+  return (
+    <button className="ef-prev-fila" onClick={onClick}>
+      <span className="ef-prev-med">
+        <span style={{ display: "block", fontWeight: 500, fontSize: 14, color: C.text, lineHeight: 1.3 }}>{p.med.nombre}</span>
+        <span style={{ display: "flex", gap: "6px 10px", alignItems: "center", flexWrap: "wrap", marginTop: 4 }}>
+          <span style={{ fontFamily: FONT_MONO, fontSize: 12, color: C.muted }}>{p.med.codigoV}</span>
+          {pedir && <Badge level={p.urgencia}>{p.cruceCofarte.yaPasado ? "COFARTE urgente" : p.cruceLab.yaPasado ? "Laboratorio, ya" : `Laboratorio en ${p.dLab} d`}</Badge>}
+          {p.urgencia === "pedido" && <Badge level="ok">{p.udsEnCurso} uds en camino</Badge>}
+        </span>
+      </span>
+      <DatoPrev etq={COLS_PREV[1]} valor={recuento ? nf1(recuento.stock) : "—"} nota={recuento ? `el ${fmtDiaMes(recuento.fecha)}` : "sin recuento"} />
+      <DatoPrev etq={COLS_PREV[2]} valor={sade ? nf1(sade.stock) : "—"} nota={sade ? `el ${fmtDiaMes(sade.fecha)}` : "sin informe"}
+        nota2={sade && !foto ? "anterior al recuento" : descuadre ? `descuadre ${conSigno(descuadre)}` : base === "sade" ? "sin contrastar" : null} />
+      <DatoPrev etq={COLS_PREV[3]} valor={nf1(p.consumoSemanal / 7)} uds="al día" nota={`${nf1(p.consumoSemanal)} a la semana`} />
+      <DatoPrev hoy etq={COLS_PREV[4]} valor={txtStock(p)} uds="uds" nota={p.manual ? "corregido a mano" : p.est.udsRecibidas ? `con ${nf1(p.est.udsRecibidas)} recibidas` : null} />
+      <span className="ef-prev-pista">
+        {p.cruceLab ? <MiniPrevision p={p} /> : <span style={{ fontSize: 13, color: C.sub }}>{!p.tieneUmbrales ? "Sin niveles de pedido en Configuración" : `Máximo ${nf1(p.med.max)}, mínimo ${nf1(p.med.min)}. Falta un recuento o un informe del SADE`}</span>}
+      </span>
+    </button>
   );
 }
 
-// CONEXIÓN 3 — export "Consumo Medio" (.xlsx). Cabecera detectada por nombre de columna
-// (no índice fijo), recorre hojas y se queda con la de más filas válidas, deduplica por
-// Código V (el export repite la primera fila al final), valida contra /^[VYT]\d{5}$/.
-function leerConsumoMedio(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      try {
-        const wb = XLSX.read(e.target.result, { type: "array" });
-        let mejor = { filas: [], hoja: "" };
-        wb.SheetNames.forEach((nombre) => {
-          const aoa = XLSX.utils.sheet_to_json(wb.Sheets[nombre], { header: 1, defval: "", raw: true });
-          let hr = -1, cCod = -1, cMedia = -1;
-          for (let i = 0; i < Math.min(aoa.length, 25); i++) {
-            const fila = (aoa[i] || []).map((c) => String(c).toLowerCase());
-            const ic = fila.findIndex((c) => c.includes("medicamento") && (c.includes("código") || c.includes("codigo")));
-            const im = fila.findIndex((c) => c.includes("media") && c.includes("semanal"));
-            if (ic >= 0 && im >= 0) { hr = i; cCod = ic; cMedia = im; break; }
-          }
-          if (hr < 0) return;
-          const cNombre = (aoa[hr] || []).findIndex((c) => String(c).toLowerCase().includes("denominaci"));
-          const filas = [], vistos = new Set();
-          for (let i = hr + 1; i < aoa.length; i++) {
-            const r = aoa[i] || [];
-            const cod = String(r[cCod] || "").trim().toUpperCase();
-            const media = Number(r[cMedia]);
-            if (!/^[VYT]\d{5}$/.test(cod) || !isFinite(media)) continue;
-            if (vistos.has(cod)) continue;
-            vistos.add(cod);
-            filas.push({ codigoV: cod, media, nombreExport: cNombre >= 0 ? String(r[cNombre] || "").trim() : "" });
-          }
-          if (filas.length > mejor.filas.length) mejor = { filas, hoja: nombre };
-        });
-        resolve(mejor);
-      } catch (err) { reject(err); }
-    };
-    reader.onerror = () => reject(new Error("no se pudo leer el archivo"));
-    reader.readAsArrayBuffer(file);
-  });
+const TIPO_INFORME = { historico: "Histórico de movimientos", consumo: "Consumo medio", libro: "Libro de estupefacientes" };
+const avisoAmbar = { background: C.yellowBg, color: "#854d0e", borderRadius: 10, padding: "9px 12px", fontSize: 13, display: "flex", gap: 8, alignItems: "flex-start", marginTop: 12 };
+function AvisoAmbar({ children }) { return <div style={avisoAmbar}><AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} /><span>{children}</span></div>; }
+const rango = (a, b) => `${fmtDiaMes(a)} a ${fmtDiaMes(b)}`;
+const pctTxt = (d) => { const n = Math.round(d * 100); return n === 0 ? "igual" : `${n > 0 ? "+" : "−"}${Math.abs(n)} %`; };
+
+function Contraste({ media, calculado }) {
+  if (calculado == null) return <span style={{ color: C.muted }}>—</span>;
+  const c = contrastar(media, calculado);
+  return <span>{nf1(calculado)}{c && <span style={{ marginLeft: 7, fontSize: 12, fontWeight: c.avisa ? 600 : 400, color: c.avisa ? C.yellow : C.muted }}>{pctTxt(c.desvio)}</span>}</span>;
 }
 
-function PrevFila({ color, icono, etiqueta, valor }) {
+// Un informe ya leído, pendiente de confirmar
+function InformeLeido({ inf, mediaDe, onGuardar, onDescartar }) {
+  const [ocupado, setOcupado] = useState(false);
+  const cat = inf.tipo === "libro" ? [] : inf.datos.meds.filter((m) => medByV[m.codigoV]);
+  const fuera = inf.tipo === "libro" ? [] : inf.datos.meds.filter((m) => !medByV[m.codigoV]);
+  const guardable = inf.tipo === "consumo" ? cat.length > 0 : inf.tipo === "historico" && cat.some((m) => m.stock != null);
+  const d = inf.datos;
   return (
-    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, fontSize: 12 }}>
-      <span style={{ display: "inline-flex", gap: 5, alignItems: "center", color, fontWeight: 600 }}>{icono}{etiqueta}</span>
-      <span style={{ color: C.text, fontWeight: 600 }}>{valor}</span>
-    </div>
-  );
-}
-function PrevDato({ label, valor }) {
-  return (
-    <div>
-      <div style={{ fontSize: 11, color: C.sub, fontWeight: 600 }}>{label}</div>
-      <div style={{ fontSize: 17, fontWeight: 600, color: C.text }}>{valor}</div>
-    </div>
-  );
-}
-function PrevMarco({ children }) {
-  return (
-    <div>
-      <SectionTitle title="Previsión de pedidos" desc="Cuándo hay que pedir cada estupefaciente, según el stock de los inventarios semanales, el consumo medio y los pedidos ya cursados." />
-      <div style={{ background: C.accentTint, border: `1px solid ${C.accent}33`, color: C.indigo2, borderRadius: 12, padding: "9px 13px", marginBottom: 16, fontSize: 12.5, display: "flex", gap: 8, alignItems: "center" }}>
-        <Database size={15} /> Verde: más de 15 días o pedido ya cursado · Amarillo: pedir a laboratorio en menos de 15 días · Rojo: menos de 3 días
+    <Card className="ef-in" style={{ marginBottom: 16, padding: 0, overflow: "hidden" }}>
+      <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", padding: 20 }}>
+        <FileSpreadsheet size={20} color={C.accent} />
+        <div style={{ flex: 1, minWidth: 220 }}>
+          <div style={{ fontWeight: 600, color: C.text }}>{TIPO_INFORME[inf.tipo]}</div>
+          <div style={{ fontSize: 13, color: C.sub, marginTop: 2, overflowWrap: "anywhere" }}>
+            {inf.archivo.name}
+            {inf.tipo === "historico" && d.meds.length > 0 && ` · ${d.movimientos} movimientos · del ${rango(d.desde, d.hasta)}`}
+            {inf.tipo === "consumo" && ` · ${cat.length} medicamentos del catálogo`}
+          </div>
+        </div>
+        {inf.guardado ? <Badge level="ok">Guardado</Badge> : (<>
+          <button style={btnGhost} onClick={onDescartar}>Descartar</button>
+          {inf.tipo !== "libro" && <button style={{ ...btnPrimary, opacity: guardable && !ocupado ? 1 : 0.5 }} disabled={!guardable || ocupado}
+            onClick={async () => { setOcupado(true); await onGuardar(inf); setOcupado(false); }}><Save size={15} /> {inf.tipo === "consumo" ? "Guardar consumos" : "Guardar stock del SADE"}</button>}
+        </>)}
       </div>
-      {children}
-    </div>
+      {inf.tipo === "libro" && <div style={{ padding: "0 20px 20px", fontSize: 13, color: C.sub }}>El Libro solo se usa en el Detector, junto con el Histórico. No cambia la previsión ni se guarda.</div>}
+      {inf.tipo === "historico" && (
+        <div style={{ padding: "0 20px 16px", marginTop: -12 }}>
+          {!d.meds.length && <AvisoAmbar>No he podido leer ningún movimiento con Código V y fecha.</AvisoAmbar>}
+          {d.conPaciente && <AvisoAmbar>El archivo trae una columna de paciente. No la he leído ni se guarda, pero conviene exportarlo sin ella.</AvisoAmbar>}
+          {d.excluidas > 0 && <AvisoAmbar>{d.excluidas} filas excluidas por un posible nombre de paciente en la nota. Los medicamentos afectados no se actualizan con este informe.</AvisoAmbar>}
+          {d.meds.length > 0 && d.dias < DIAS_MIN_CONSUMO && <AvisoAmbar>Cubre {d.dias} días. Sirve para el stock, pero para comprobar el consumo hacen falta al menos 4 semanas.</AvisoAmbar>}
+          {d.sinDatos > 0 && <AvisoAmbar>{d.sinDatos} filas sin Código V o sin fecha, no se han usado.</AvisoAmbar>}
+        </div>
+      )}
+      {inf.tipo !== "libro" && cat.length > 0 && (
+        <div style={{ overflow: "auto", maxHeight: 420, borderTop: `1px solid ${C.border}` }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 620 }}>
+            <thead><tr>{(inf.tipo === "consumo" ? ["Medicamento", "Código V", "Consumo semanal", "Antes"] : ["Medicamento", "Stock en el SADE", "Último movimiento", "Gasto semanal calculado", "Consumo medio SADE"]).map((t) => <th key={t} style={th}>{t}</th>)}</tr></thead>
+            <tbody>{cat.map((m) => {
+              const media = mediaDe(m.codigoV);
+              return (
+                <tr key={m.codigoV} className="ef-row">
+                  <td style={{ ...td, minWidth: 220 }}>{medByV[m.codigoV].nombre}</td>
+                  {inf.tipo === "consumo" ? (<>
+                    <td style={{ ...td, fontFamily: FONT_MONO, fontSize: 12 }}>{m.codigoV}</td>
+                    <td style={{ ...td, fontWeight: 600 }}>{nf1(m.media)}</td>
+                    <td style={{ ...td, color: C.sub }}>{inf.antes[m.codigoV] != null ? nf1(inf.antes[m.codigoV]) : "—"}</td>
+                  </>) : (<>
+                    <td style={{ ...td, fontWeight: 600 }}>{m.incompleto ? "excluido" : m.stock ?? "—"}</td>
+                    <td style={{ ...td, color: C.sub }}>{m.fechaMov ? fmtDiaMes(m.fechaMov) : "—"}</td>
+                    <td style={td}><Contraste media={media} calculado={m.consumoSemanal} /></td>
+                    <td style={{ ...td, color: C.sub }}>{media != null ? nf1(media) : "—"}</td>
+                  </>)}
+                </tr>
+              );
+            })}</tbody>
+          </table>
+        </div>
+      )}
+      {fuera.length > 0 && <div style={{ padding: "12px 20px", fontSize: 12, color: C.sub, borderTop: `1px solid ${C.border}` }}>Fuera del catálogo, no se guardan: {fuera.map((m) => m.codigoV).join(", ")}</div>}
+    </Card>
   );
 }
 
-function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onGuardarConsumos, onAvisos }) {
-  const [consumos, setConsumos] = useState(() => {
-    const m = {};
-    (consumosGuardados || []).forEach((c) => {
-      if (medByV[c.codigoV]) m[c.codigoV] = { media: String(c.media ?? ""), fechaCarga: c.fechaCarga, origen: c.origen || "guardado" };
-    });
-    return m;
-  });
-  const [pantalla, setPantalla] = useState("revision");
-  const [noCatalogo, setNoCatalogo] = useState([]);
-  const [fuente, setFuente] = useState(consumosGuardados.length ? `${consumosGuardados.length} consumos guardados` : "");
-  const [error, setError] = useState("");
-  const [cargando, setCargando] = useState(false);
-  const [guardado, setGuardado] = useState(false);
-  const [grupo, setGrupo] = useState("TODOS");
-  const [soloConConsumo, setSoloConConsumo] = useState(false);
-  const [detalle, setDetalle] = useState(null);
-  const [stockManual, setStockManual] = useState({});
+function AportarInformes({ fotos, consumosGuardados, mediaDe, onGuardarFotos, onGuardarConsumos, onIrADetector }) {
+  const [informes, setInformes] = useState([]);
+  const [errores, setErrores] = useState([]);
+  const [leyendo, setLeyendo] = useState(false);
+  const [encima, setEncima] = useState(false);
   const inputRef = useRef(null);
 
-  const consumoValido = (codigoV) => {
-    const v = Number(String(consumos[codigoV]?.media ?? "").replace(",", "."));
-    return isFinite(v) && v > 0 ? v : null;
-  };
-  const conConsumo = ALL_MEDS.filter((m) => consumoValido(m.codigoV) != null);
-  const sinConsumo = ALL_MEDS.filter((m) => consumoValido(m.codigoV) == null);
-
-  const previsiones = useMemo(() => conConsumo
-    .map((m) => preverMedicamento(m, consumoValido(m.codigoV), { inventarios, pedidos, stockOverride: stockManual[m.codigoV] }))
-    .sort((a, b) => {
-      const rank = { crit: 0, warn: 1, ok: 2, pedido: 3, none: 4 };
-      if (rank[a.urgencia] !== rank[b.urgencia]) return rank[a.urgencia] - rank[b.urgencia];
-      return (a.dLab ?? 9999) - (b.dLab ?? 9999);
-    }), [consumos, stockManual, inventarios, pedidos]); // eslint-disable-line
-
-  const avisos = useMemo(() => construirAvisos(previsiones), [previsiones]);
-  useEffect(() => { if (onAvisos && pantalla === "lista") onAvisos(avisos); }, [avisos, pantalla]); // eslint-disable-line
-
-  const setMedia = (codigoV, valor) => {
-    setGuardado(false);
-    setConsumos((prev) => ({
-      ...prev,
-      [codigoV]: { ...(prev[codigoV] || {}), media: valor.replace(/[^\d.,]/g, ""), fechaCarga: todayISO(), origen: "manual", tocado: true },
-    }));
+  const leer = async (files) => {
+    const lista = [...(files || [])];
+    if (!lista.length) return;
+    setLeyendo(true); setErrores([]);
+    const nuevos = [], fallos = [];
+    for (const archivo of lista) {
+      try {
+        const r = reconocerInforme(await leerHojasExcel(archivo));
+        if (!r) { fallos.push(`${archivo.name}: no reconozco este informe. Acepto Histórico, Consumo medio y Libro.`); continue; }
+        const datos = r.tipo === "historico" ? leerHistorico(r) : r.tipo === "consumo" ? { meds: leerConsumo(r) } : null;
+        const antes = Object.fromEntries((consumosGuardados || []).map((c) => [c.codigoV, numConsumo(c.media)]));
+        nuevos.push({ id: uid(), tipo: r.tipo, archivo, datos, antes });
+      } catch (e) { fallos.push(`${archivo.name}: no se pudo leer (${e.message}).`); }
+    }
+    // Un informe nuevo sustituye al anterior del mismo tipo que siguiera en pantalla
+    setInformes((prev) => [...nuevos, ...prev.filter((x) => !nuevos.some((n) => n.tipo === x.tipo))]);
+    setErrores(fallos); setLeyendo(false);
   };
 
-  const cargarArchivo = async (file) => {
-    if (!file) return;
-    setError(""); setCargando(true); setGuardado(false);
-    try {
-      const { filas, hoja } = await leerConsumoMedio(file);
-      if (!filas.length) {
-        setError("No se encontraron las columnas «Medicamento Código» y «Media Semanal». Comprueba que es el export de Consumo Medio del SADE.");
-      } else {
-        setConsumos((prev) => {
-          const m = { ...prev };
-          filas.forEach((f) => {
-            if (!medByV[f.codigoV]) return;
-            const anterior = prev[f.codigoV]?.media;
-            m[f.codigoV] = {
-              media: f.media.toFixed(1), fechaCarga: todayISO(), origen: "archivo",
-              tocado: true, anterior: anterior != null ? String(anterior) : null,
-            };
-          });
-          return m;
-        });
-        setNoCatalogo(filas.filter((f) => !medByV[f.codigoV]));
-        setFuente(`${file.name}${hoja ? ` · hoja "${hoja}"` : ""} · ${filas.length} medicamentos`);
-      }
-    } catch (e) { setError("No se pudo procesar el archivo: " + e.message); }
-    setCargando(false);
+  const guardar = async (inf) => {
+    if (inf.tipo === "historico") {
+      await onGuardarFotos(fotosDesdeHistorico(inf.datos, new Set(ALL_MEDS.map((m) => m.codigoV)), todayISO()));
+    } else {
+      const filas = new Map((consumosGuardados || []).map((c) => [c.codigoV, { codigoV: c.codigoV, media: c.media, origen: c.origen || "manual", fechaCarga: c.fechaCarga || todayISO() }]));
+      inf.datos.meds.filter((m) => medByV[m.codigoV] && (m.media > 0 || filas.has(m.codigoV)))
+        .forEach((m) => filas.set(m.codigoV, { codigoV: m.codigoV, media: Number(m.media.toFixed(1)), origen: "archivo", fechaCarga: todayISO() }));
+      await onGuardarConsumos([...filas.values()]);
+    }
+    setInformes((prev) => prev.map((x) => x.id === inf.id ? { ...x, guardado: true } : x));
   };
 
-  const guardarConsumos = async () => {
-    if (!onGuardarConsumos) { setGuardado(true); return; }
-    const filas = conConsumo.map((m) => ({
-      codigoV: m.codigoV, media: consumoValido(m.codigoV),
-      origen: consumos[m.codigoV]?.origen || "manual",
-      fechaCarga: consumos[m.codigoV]?.fechaCarga || todayISO(),
-    }));
+  const hist = informes.find((x) => x.tipo === "historico"), lib = informes.find((x) => x.tipo === "libro");
+  const aportados = useMemo(() => {
+    const g = new Map();
+    (fotos || []).forEach((f) => { const k = `${f.desde}|${f.fecha}`; if (!g.has(k)) g.set(k, { k, desde: f.desde, hasta: f.fecha, carga: f.fechaCarga, n: new Set() }); g.get(k).n.add(f.codigoV); });
+    return [...g.values()].sort((a, b) => String(b.hasta).localeCompare(String(a.hasta)));
+  }, [fotos]);
+  const cargaConsumo = ultimaCargaConsumo(consumosGuardados);
+
+  return (
+    <div>
+      <div onDragOver={(e) => { e.preventDefault(); setEncima(true); }} onDragLeave={() => setEncima(false)}
+        onDrop={(e) => { e.preventDefault(); setEncima(false); leer(e.dataTransfer.files); }}
+        style={{ transition: "background-color 160ms var(--ef-ease), border-color 160ms var(--ef-ease)", border: `1.5px dashed ${encima ? C.accent : "#C7CAD6"}`, background: encima ? C.accentTint : C.card, borderRadius: 14, padding: "32px 24px", marginBottom: 16, display: "flex", gap: 20, alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
+        <div style={{ minWidth: 0, flex: "1 1 320px" }}>
+          <div style={{ fontSize: 18, fontWeight: 500, color: C.text }}>Suelta aquí los informes del SADE</div>
+          <div style={{ fontSize: 14, color: C.sub, marginTop: 4, maxWidth: 560 }}>Puedes soltar varios a la vez. La app reconoce cada uno, te enseña lo que ha leído y solo guarda las cifras cuando tú lo confirmas.</div>
+        </div>
+        <button style={btnPrimary} onClick={() => inputRef.current?.click()} disabled={leyendo}>{leyendo ? <RefreshCw size={15} /> : <Upload size={15} />} {leyendo ? "Leyendo…" : "Elegir archivos"}</button>
+        <input ref={inputRef} type="file" multiple accept=".xlsx,.xls" aria-label="Informes del SADE" style={{ display: "none" }} onChange={(e) => { leer(e.target.files); e.target.value = ""; }} />
+      </div>
+      {errores.map((e) => <div key={e} style={{ ...errBox, marginBottom: 12 }}>{e}</div>)}
+
+      {(hist || lib) && (
+        <Card style={{ marginBottom: 16, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+          <ShieldAlert size={18} color={C.muted} />
+          <span style={{ flex: 1, minWidth: 220, fontSize: 14, color: C.text }}>{hist && lib ? "Tienes el Histórico y el Libro: ya puedes cruzarlos en el Detector." : `Para el Detector falta el ${hist ? "Libro" : "Histórico"}.`}</span>
+          <button style={btnGhost} onClick={() => onIrADetector({ historico: hist && hist.archivo, libro: lib && lib.archivo })}>Abrir en el Detector <ArrowRight size={14} /></button>
+        </Card>
+      )}
+      {informes.map((inf) => <InformeLeido key={inf.id} inf={inf} mediaDe={mediaDe} onGuardar={guardar} onDescartar={() => setInformes((p) => p.filter((x) => x.id !== inf.id))} />)}
+
+      <Card style={{ padding: 0, overflow: "hidden" }}>
+        <div style={{ padding: "16px 20px", fontWeight: 600, color: C.text }}>Qué hace cada informe</div>
+        {[
+          ["Histórico de movimientos", "Stock según el SADE y comprobación del consumo. Mejor si cubre 4 semanas o más.", aportados.length ? `Datos hasta el ${fmtDiaMes(aportados[0].hasta)}` : "Sin aportar"],
+          ["Consumo medio", "La cifra de consumo que usa la previsión.", cargaConsumo ? `Cargado el ${fmtDiaMes(cargaConsumo)}` : "Sin aportar"],
+          ["Libro de estupefacientes", "Solo para el Detector, junto con el Histórico.", "No se guarda"],
+        ].map(([t, desc, est]) => (
+          <div key={t} style={{ display: "flex", gap: "4px 16px", flexWrap: "wrap", padding: "12px 20px", borderTop: `1px solid ${C.border}`, fontSize: 13 }}>
+            <span style={{ flex: "0 0 190px", fontWeight: 500, color: C.text }}>{t}</span>
+            <span style={{ flex: "1 1 260px", color: C.sub }}>{desc}</span>
+            <span style={{ color: C.sub }}>{est}</span>
+          </div>
+        ))}
+      </Card>
+
+      {aportados.length > 0 && (
+        <Card style={{ marginTop: 16, padding: 0, overflow: "hidden" }}>
+          <div style={{ padding: "16px 20px", fontWeight: 600, color: C.text }}>Historial de stock del SADE</div>
+          {aportados.map((a) => (
+            <div key={a.k} style={{ display: "flex", gap: 16, flexWrap: "wrap", padding: "11px 20px", borderTop: `1px solid ${C.border}`, fontSize: 13, color: C.sub }}>
+              <span style={{ flex: "1 1 200px", color: C.text }}>Movimientos del {rango(a.desde, a.hasta)}</span>
+              <span>{a.n.size} medicamentos</span><span>aportado el {fmtDiaMes(a.carga)}</span>
+            </div>
+          ))}
+        </Card>
+      )}
+    </div>
+  );
+}
+const ultimaCargaConsumo = (cs) => (cs || []).filter((c) => numConsumo(c.media) != null).map((c) => c.fechaCarga).filter(Boolean).sort().pop() || null;
+
+// Cuenta que lleva al stock de hoy, línea a línea
+function CuentaStock({ p }) {
+  const { base, recuento, foto, variacionSade, diasGasto, gasto, udsRecibidas, recibidos } = p.est;
+  const lineas = [];
+  if (p.manual) lineas.push(["Stock corregido a mano", Math.round(p.stockActual)]);
+  else if (base === "sade") lineas.push([`SADE a ${fmtDiaMes(foto.fecha)}`, foto.stock]);
+  else if (base) lineas.push([`Recuento del ${fmtDiaMes(recuento.fecha)}`, recuento.stock]);
+  if (!p.manual && base) {
+    if (base === "recuento+sade") lineas.push([`Variación del SADE hasta el ${fmtDiaMes(foto.fecha)}`, conSigno(variacionSade), `de ${recuento.d07} a ${foto.stock}`]);
+    if (diasGasto > 0) lineas.push([`Consumo medio de ${diasGasto} ${diasGasto === 1 ? "día" : "días"}`, conSigno(-gasto)]);
+    if (udsRecibidas > 0) lineas.push(["Pedidos recibidos", conSigno(udsRecibidas), recibidos.map((r) => `vale ${r.vale || "—"}`).join(", ")]);
+  }
+  return (
+    <Card>
+      <div style={{ fontWeight: 600, color: C.text, marginBottom: 10 }}>De dónde sale el stock de hoy</div>
+      {lineas.map(([t, v, nota]) => (
+        <div key={t} style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "9px 0", borderBottom: `1px solid ${C.border}`, fontSize: 13 }}>
+          <span style={{ color: C.sub }}>{t}{nota && <span style={{ display: "block", fontSize: 12, color: C.muted }}>{nota}</span>}</span>
+          <span style={{ fontFamily: FONT_MONO, color: C.text, whiteSpace: "nowrap" }}>{v}</span>
+        </div>
+      ))}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, paddingTop: 12 }}>
+        <span style={{ fontWeight: 600, fontSize: 14, color: C.text }}>{p.aprox ? "Estimado hoy" : "Hoy"}</span>
+        <span style={{ fontSize: 24, fontWeight: 600, color: C.text, fontVariantNumeric: "tabular-nums" }}>{txtStock(p)}</span>
+      </div>
+      {!p.manual && base === "sade" && <AvisoAmbar>{recuento ? "El último recuento no tiene D07, así que no puedo corregir el descuadre." : "No hay recuento reciente."} La cifra del SADE puede no coincidir con lo que hay.</AvisoAmbar>}
+    </Card>
+  );
+}
+
+function Prevision({ meds, inventarios = [], pedidos = [], consumosGuardados = [], fotos = [], onGuardarConsumos, onGuardarFotos, onIrADetector }) {
+  const [pestana, setPestana] = useState("prevision");
+  const [ediciones, setEdiciones] = useState({}); // consumos escritos a mano, sin guardar
+  const [grupo, setGrupo] = useState("TODOS");
+  const [detalle, setDetalle] = useState(null);
+  const [stockManual, setStockManual] = useState({});
+  const [guardando, setGuardando] = useState(false);
+  const estrecho = useIsMobile(620);
+
+  const guardados = useMemo(() => Object.fromEntries((consumosGuardados || []).map((c) => [c.codigoV, c])), [consumosGuardados]);
+  const consumoDe = (cv) => numConsumo(ediciones[cv] ?? guardados[cv]?.media);
+  const enGrupo = (m) => grupo === "TODOS" || m.grupo === grupo;
+  const sinConsumo = meds.filter((m) => consumoDe(m.codigoV) == null);
+
+  const previsiones = useMemo(() => meds
+    .filter((m) => consumoDe(m.codigoV) != null)
+    .map((m) => preverMedicamento(m, consumoDe(m.codigoV), { inventarios, pedidos, fotos, stockOverride: stockManual[m.codigoV] }))
+    .sort((a, b) => (a.dLab ?? 9999) - (b.dLab ?? 9999) || (a.dCof ?? 9999) - (b.dCof ?? 9999)),
+  [meds, guardados, ediciones, stockManual, inventarios, pedidos, fotos]); // eslint-disable-line
+
+  const guardarManual = async () => {
+    setGuardando(true);
+    const filas = meds.filter((m) => consumoDe(m.codigoV) != null || (guardados[m.codigoV] && ediciones[m.codigoV] != null)).map((m) => {
+      const cv = m.codigoV, tocado = ediciones[cv] != null;
+      return { codigoV: cv, media: consumoDe(cv) ?? 0, origen: tocado ? "manual" : guardados[cv].origen || "manual", fechaCarga: tocado ? todayISO() : guardados[cv].fechaCarga || todayISO() };
+    });
     await onGuardarConsumos(filas);
-    setGuardado(true);
+    setEdiciones({}); setGuardando(false);
   };
 
   const det = detalle ? previsiones.find((p) => p.med.codigoV === detalle) : null;
+  // Al abrir un medicamento se empieza por arriba; al volver, se recupera la posición de la lista
+  const scrollLista = useRef(0);
+  const contenedor = () => document.querySelector("main");
+  const abrir = (cv) => { scrollLista.current = contenedor()?.scrollTop || 0; setDetalle(cv); };
+  useLayoutEffect(() => { const m = contenedor(); if (m) m.scrollTop = detalle ? 0 : scrollLista.current; }, [detalle]);
+  const ultRecuento = (inventarios || []).filter((r) => tieneValor(r.real)).map((r) => r.fecha).filter(Boolean).sort().pop();
+  const ultFoto = (fotos || []).map((f) => f.fecha).filter(Boolean).sort().pop();
+  const cargaConsumo = ultimaCargaConsumo(consumosGuardados);
+  const viejo = cargaConsumo && diasDesde(cargaConsumo) > CONSUMO_CADUCA;
 
-  /* PANTALLA 1 · REVISIÓN DE CONSUMOS */
-  if (pantalla === "revision") {
-    const filas = ALL_MEDS
-      .filter((m) => grupo === "TODOS" || m.grupo === grupo)
-      .filter((m) => !soloConConsumo || consumoValido(m.codigoV) != null);
-    const desactualizados = conConsumo.filter((m) => {
-      const d = diasDesde(consumos[m.codigoV]?.fechaCarga);
-      return d != null && d > CONSUMO_CADUCA;
-    }).length;
-
-    return (
-      <PrevMarco>
-        <Card style={{ marginBottom: 14 }}>
-          <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
-            <div style={{ flex: 1, minWidth: 280 }}>
-              <div style={{ fontWeight: 600, color: C.text }}>Consumos semanales</div>
-              <p style={{ fontSize: 13, color: C.sub, margin: "4px 0 0" }}>
-                Se conservan los del último uso. Actualiza los que quieras, deja el resto como están.
-                Un medicamento sin consumo no entra en la previsión.
-              </p>
-            </div>
-            <button style={btnGhost} onClick={() => inputRef.current?.click()}>
-              {cargando ? <RefreshCw size={15} /> : <Upload size={15} />}{cargando ? "Leyendo…" : "Actualizar desde archivo (.xlsx)"}
-            </button>
-            <input ref={inputRef} type="file" accept=".xlsx,.xls" style={{ display: "none" }} onChange={(e) => cargarArchivo(e.target.files[0])} />
-            <button style={btnGhost} onClick={guardarConsumos} disabled={!conConsumo.length}>
-              {guardado ? <Check size={15} /> : <Save size={15} />}{guardado ? "Consumos guardados" : "Guardar consumos"}
-            </button>
-            <button style={{ ...btnPrimary, opacity: conConsumo.length ? 1 : 0.5 }} disabled={!conConsumo.length} onClick={() => setPantalla("lista")}>
-              <TrendingDown size={16} /> Ver previsión ({conConsumo.length})
-            </button>
-          </div>
-          <div style={{ display: "flex", gap: 10, marginTop: 14, flexWrap: "wrap", alignItems: "center" }}>
-            <GroupFilter3 value={grupo} onChange={setGrupo} />
-            <Badge level="ok">{conConsumo.length} con consumo</Badge>
-            <Badge level={sinConsumo.length ? "warn" : "none"}>{sinConsumo.length} sin consumo</Badge>
-            {desactualizados > 0 && <Badge level="warn">{desactualizados} con más de {CONSUMO_CADUCA} días</Badge>}
-            <label style={{ display: "inline-flex", gap: 6, alignItems: "center", fontSize: 13, color: C.text, cursor: "pointer", marginLeft: 4 }}>
-              <input type="checkbox" checked={soloConConsumo} onChange={(e) => setSoloConConsumo(e.target.checked)} /> Ver solo los que tienen consumo
-            </label>
-            <span style={{ fontSize: 12, color: C.sub, marginLeft: "auto" }}>{fuente}</span>
-          </div>
-          {error && <div style={{ marginTop: 12, color: C.red, fontSize: 13 }}>{error}</div>}
-          {!conConsumo.length && (
-            <div style={{ marginTop: 12, background: C.yellowBg, border: `1px solid ${C.yellow}`, color: "#854d0e", borderRadius: 10, padding: "9px 12px", fontSize: 13, display: "flex", gap: 8, alignItems: "center" }}>
-              <AlertTriangle size={15} /> No hay ningún consumo registrado. Sube el archivo del SADE o introduce al menos un consumo a mano para poder calcular la previsión.
-            </div>
-          )}
-        </Card>
-
-        <Card style={{ padding: 0, overflow: "hidden" }}>
-          <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 720 }}>
-              <thead><tr>
-                <th style={th}>Medicamento</th><th style={th}>Código V</th>
-                <th style={th}>Consumo semanal (uds)</th><th style={th}>Última actualización</th><th style={th}>Estado</th>
-              </tr></thead>
-              <tbody>
-                {filas.map((m) => {
-                  const c = consumos[m.codigoV] || {};
-                  const valido = consumoValido(m.codigoV) != null;
-                  const d = diasDesde(c.fechaCarga);
-                  let estado = <Badge level="warn">Falta consumo</Badge>;
-                  if (valido && c.tocado) estado = <Badge level="info">Actualizado ahora</Badge>;
-                  else if (valido && d != null && d > CONSUMO_CADUCA) estado = <Badge level="warn">Hace {d} días — conviene revisar</Badge>;
-                  else if (valido) estado = <Badge level="ok">Vigente</Badge>;
-                  return (
-                    <tr key={m.codigoV} style={{ background: valido ? "#fff" : "#FFFDF5" }}>
-                      <td style={{ ...td, minWidth: 250 }}>
-                        {m.grupo === "ORAL" ? <Pill size={13} color={C.sub} style={{ verticalAlign: -2, marginRight: 6 }} /> : <Syringe size={13} color={C.sub} style={{ verticalAlign: -2, marginRight: 6 }} />}
-                        {m.nombre}
-                      </td>
-                      <td style={{ ...td, fontFamily: FONT_MONO, fontSize: 12 }}>{m.codigoV}</td>
-                      <td style={td}>
-                        <input value={c.media ?? ""} onChange={(e) => setMedia(m.codigoV, e.target.value)} inputMode="decimal" placeholder="—"
-                          style={{ width: 92, padding: "6px 9px", border: `1px solid ${valido ? C.border : C.yellow}`, borderRadius: 8, fontSize: 13, textAlign: "center" }} />
-                        {c.anterior && c.anterior !== c.media && <span style={{ fontSize: 11, color: C.sub, marginLeft: 7 }}>antes {c.anterior}</span>}
-                      </td>
-                      <td style={{ ...td, fontSize: 12, color: C.sub }}>{c.fechaCarga ? fmtLarga(parseFechaISO(c.fechaCarga)) : "—"}</td>
-                      <td style={td}>{estado}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-
-        {noCatalogo.length > 0 && (
-          <Card style={{ marginTop: 14, borderColor: C.yellow, background: C.yellowBg }}>
-            <div style={{ fontWeight: 600, color: C.text, display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
-              <AlertTriangle size={15} /> Con consumo en el archivo pero fuera del catálogo oficial ({noCatalogo.length})
-            </div>
-            <ul style={{ margin: "7px 0 0", paddingLeft: 20, fontSize: 12.5, color: C.text }}>
-              {noCatalogo.map((c) => (
-                <li key={c.codigoV}>{c.nombreExport || "sin denominación"} — <b style={{ fontFamily: FONT_MONO }}>{c.codigoV}</b> · {c.media.toFixed(1)} uds/semana</li>
-              ))}
-            </ul>
-            <div style={{ fontSize: 11.5, color: C.sub, marginTop: 6 }}>Sin umbrales definidos no se les puede calcular fecha de pedido.</div>
-          </Card>
-        )}
-      </PrevMarco>
-    );
-  }
-
-  /* PANTALLA 3 · DETALLE */
+  /* DETALLE DE UN MEDICAMENTO */
   if (det) {
-    const linea = (cruce, dias, umbral) => {
-      if (!det.tieneUmbrales) return <Badge level="none">Sin umbrales definidos en catálogo</Badge>;
-      if (!cruce) return <Badge level="none">Sin previsión</Badge>;
-      if (cruce.yaPasado) return <Badge level="crit">Pedir ya — el stock ya está por debajo de {umbral}</Badge>;
-      return (
-        <div>
-          <div style={{ fontSize: 19, fontWeight: 600, color: C.text, textTransform: "capitalize" }}>{fmtConDia(cruce.fecha)}</div>
-          <div style={{ fontSize: 12, color: C.sub, marginTop: 2 }}>dentro de {dias} días · el stock baja de {umbral} uds</div>
-        </div>
-      );
-    };
+    const calc = gastoCalculado(det.med.codigoV, fotos);
+    const c = calc && contrastar(det.consumoSemanal, calc.semanal);
     return (
-      <PrevMarco>
-        <button style={{ ...btnGhost, marginBottom: 14 }} onClick={() => setDetalle(null)}><ArrowLeft size={15} /> Volver a la lista</button>
-        <Card style={{ marginBottom: 16, borderLeft: `4px solid ${COLOR_URGENCIA[det.urgencia]}` }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 14, flexWrap: "wrap" }}>
-            <div>
-              <div style={{ fontSize: 20, fontWeight: 600, color: C.text }}>{det.med.nombre}</div>
-              <div style={{ fontSize: 12, color: C.sub, marginTop: 3, fontFamily: FONT_MONO }}>{det.med.codigoV} · {det.med.grupo === "ORAL" ? "oral" : "intravenoso / transdérmico"}</div>
-            </div>
-            <div style={{ display: "flex", gap: 20, flexWrap: "wrap" }}>
-              <PrevDato label="Stock actual" valor={det.sinDatos ? "—" : `${Math.round(det.stockActual)} uds`} />
-              <PrevDato label="Consumo semanal" valor={`${det.consumoSemanal.toFixed(1)} uds`} />
-              <PrevDato label="Consumo diario" valor={`${det.consumoDiario.toFixed(2)} uds`} />
-            </div>
-          </div>
-        </Card>
-
+      <div className="ef-in">
+        <button style={{ ...btnGhost, marginBottom: 16 }} onClick={() => setDetalle(null)}><ArrowLeft size={15} /> Volver a la previsión</button>
+        <SectionTitle title={det.med.nombre} desc={`${det.med.codigoV} · gasta ${nf1(det.consumoSemanal)} uds a la semana`}
+          right={(det.urgencia === "crit" || det.urgencia === "warn") && <Badge level={det.urgencia}>{!det.cruceLab.yaPasado && det.dLab > 0 ? `Pedir a laboratorio en ${det.dLab} ${det.dLab === 1 ? "día" : "días"}` : accionPedido(det)}</Badge>} />
         {det.enCurso.length > 0 && (
-          <Card style={{ marginBottom: 16, background: C.greenBg, borderColor: C.green }}>
-            <div style={{ fontWeight: 600, color: C.green, display: "flex", gap: 8, alignItems: "center" }}>
-              <PackageCheck size={17} /> Ya hay pedido en curso — {det.udsEnCurso} uds pendientes de recibir
-            </div>
-            <ul style={{ margin: "8px 0 0", paddingLeft: 20, fontSize: 13, color: C.text }}>
-              {det.enCurso.map((p, i) => (
-                <li key={i}>Vale {p.vale || "—"} · {p.uds} uds · {p.proveedor || "proveedor sin indicar"}
-                  {p.fechaPedido ? ` · pedido el ${fmtLarga(p.fechaPedido)}` : ""}{p.avisoLlegada ? " · llegada avisada" : ""}</li>
-              ))}
-            </ul>
-            <div style={{ fontSize: 12, color: C.sub, marginTop: 8 }}>
-              La gráfica no descuenta estas unidades: se sumarán al stock cuando se registre la recepción en el Registro de pedidos.
-            </div>
+          <Card style={{ marginBottom: 16, background: C.greenBg, borderColor: "transparent" }}>
+            <div style={{ fontWeight: 600, color: C.green, display: "flex", gap: 8, alignItems: "center" }}><PackageCheck size={17} /> {det.udsEnCurso} uds en camino</div>
+            <div style={{ fontSize: 13, color: C.text, marginTop: 6 }}>{det.enCurso.map((p) => `Vale ${p.vale || "—"}, ${p.uds} uds, ${p.proveedor || "proveedor sin indicar"}${p.fechaPedido ? `, pedido el ${fmtDiaMes(p.fechaPedido)}` : ""}`).join(" · ")}. No se suman hasta que registres la recepción.</div>
           </Card>
         )}
-
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 16 }}>
-          <Card style={{ borderLeft: `4px solid ${C.yellow}` }}>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", color: C.yellow, fontWeight: 600, fontSize: 13, marginBottom: 8 }}><Truck size={16} /> Pedir a laboratorio</div>
-            {linea(det.cruceLab, det.dLab, det.med.max)}
+        <div className="ef-hero ef-prev-det">
+          <div>
+          <Card>
+            {det.sinDatos ? <Empty small icon={<TrendingDown size={22} />} text="No hay recuentos ni informes del SADE en los últimos 2 meses. Aporta un informe o escribe el stock." /> : <Grafica p={det} />}
           </Card>
-          <Card style={{ borderLeft: `4px solid ${C.red}` }}>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", color: C.red, fontWeight: 600, fontSize: 13, marginBottom: 8 }}><Siren size={16} /> Pedido urgente a COFARTE</div>
-            {linea(det.cruceCofarte, det.dCof, det.med.min)}
-          </Card>
-        </div>
-
-        <Card style={{ marginBottom: 16 }}>
-          {det.sinDatos ? (
-            <div style={{ background: C.yellowBg, border: `1px solid ${C.yellow}`, color: "#854d0e", borderRadius: 10, padding: "8px 12px", fontSize: 12.5, display: "flex", gap: 7, alignItems: "center" }}>
-              <AlertTriangle size={15} /> No hay inventarios de este medicamento en los últimos 2 meses. Introduce el stock actual abajo para calcular la previsión.
+          <UmbralesPedido p={det} />
+          </div>
+          <div>
+          <CuentaStock p={det} />
+          <Card>
+            <div style={{ fontWeight: 600, color: C.text, marginBottom: 10 }}>Consumo semanal</div>
+            <div style={{ fontSize: 13, color: C.sub, display: "grid", gap: 8 }}>
+              <span>En uso: <b style={{ color: C.text, fontWeight: 600 }}>{nf1(det.consumoSemanal)}</b>{guardados[det.med.codigoV]?.fechaCarga && `, del ${fmtDiaMes(guardados[det.med.codigoV].fechaCarga)}`}</span>
+              <span>{calc ? <>Según el Histórico: <b style={{ color: C.text, fontWeight: 600 }}>{nf1(calc.semanal)}</b> ({rango(calc.desde, calc.hasta)})</> : "Aporta un Histórico de 4 semanas o más para comprobarlo."}</span>
             </div>
-          ) : (<>
-            {det.pocosDatos && (
-              <div style={{ background: C.yellowBg, border: `1px solid ${C.yellow}`, color: "#854d0e", borderRadius: 10, padding: "8px 12px", marginBottom: 12, fontSize: 12.5, display: "flex", gap: 7, alignItems: "center" }}>
-                <AlertTriangle size={15} /> Menos de dos inventarios de este medicamento en los últimos 2 meses: la previsión se calcula desde el único recuento disponible.
-              </div>
-            )}
-            <Grafica p={det} />
-          </>)}
-        </Card>
-
-        <Card style={{ display: "flex", gap: 18, alignItems: "flex-end", flexWrap: "wrap" }}>
-          <div style={{ width: 230 }}>
-            <Field label="Corregir el stock actual (uds)">
-              <input style={inputStyle} value={stockManual[det.med.codigoV] ?? ""} placeholder={det.historico.length ? String(Math.round(det.historico[det.historico.length - 1].stock)) : "—"}
-                onChange={(e) => setStockManual({ ...stockManual, [det.med.codigoV]: e.target.value.replace(/[^\d]/g, "") })} inputMode="numeric" />
-            </Field>
+            {c && c.avisa && <AvisoAmbar>Se diferencian un {pctTxt(c.desvio).replace(/^[+−]/, "")}. La previsión sigue usando la cifra en uso.</AvisoAmbar>}
+          </Card>
+          <Card>
+            <label htmlFor="stock-manual" style={{ fontWeight: 600, color: C.text, display: "block", marginBottom: 10 }}>Probar con otro stock</label>
+            <input id="stock-manual" style={{ ...inputStyle, maxWidth: 160 }} value={stockManual[det.med.codigoV] ?? ""} placeholder={det.est.stock == null ? "—" : String(Math.round(det.est.stock))} inputMode="numeric"
+              onChange={(e) => setStockManual({ ...stockManual, [det.med.codigoV]: e.target.value.replace(/[^\d]/g, "") })} />
+            <div style={{ fontSize: 12, color: C.sub, marginTop: 8 }}>Recalcula las fechas en esta pantalla. No se guarda ni cambia tus inventarios.</div>
+          </Card>
           </div>
-          <div style={{ fontSize: 12, color: C.sub, flex: 1, minWidth: 260, paddingBottom: 9 }}>
-            Por defecto se usa el último recuento físico guardado. Si has movido stock desde entonces, corrígelo aquí y la previsión se recalcula.
-          </div>
-        </Card>
-      </PrevMarco>
+        </div>
+      </div>
     );
   }
 
-  /* PANTALLA 2 · LISTA */
-  const vista = previsiones.filter((p) => grupo === "TODOS" || p.med.grupo === grupo);
-  const cuenta = (u) => previsiones.filter((p) => p.urgencia === u).length;
+  const secciones = [["crit", "Pedir ya"], ["warn", `Pedir en menos de ${UMBRAL_AMARILLO} días`], ["ok", "Sin urgencia"], ["pedido", "Con pedido en camino"], ["none", "No se puede calcular"]]
+    .map(([u, t]) => [u, t, previsiones.filter((p) => p.urgencia === u && enGrupo(p.med))]).filter(([, , l]) => l.length);
+  const hayEdiciones = Object.keys(ediciones).length > 0;
 
   return (
-    <PrevMarco>
-      {avisos.length > 0 && (
-        <Card style={{ marginBottom: 14, borderLeft: `4px solid ${avisos.some((a) => a.nivel === "crit") ? C.red : C.yellow}` }}>
-          <div style={{ fontWeight: 600, color: C.text, display: "flex", gap: 8, alignItems: "center" }}>
-            <BellRing size={17} color={avisos.some((a) => a.nivel === "crit") ? C.red : C.yellow} />
-            Hay que pedir {avisos.length} {avisos.length === 1 ? "estupefaciente" : "estupefacientes"}
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: 8, marginTop: 10 }}>
-            {avisos.map((a) => (
-              <div key={a.codigoV} style={{ border: `1px solid ${C.border}`, borderRadius: 10, padding: "8px 11px", background: a.nivel === "crit" ? C.redBg : C.yellowBg }}>
-                <div style={{ fontSize: 13, fontWeight: 600, color: C.text }}>{a.nombre}</div>
-                <div style={{ fontSize: 12, color: C.sub, marginTop: 2 }}>
-                  <span style={{ fontFamily: FONT_MONO }}>{a.codigoV}</span> · {a.accion} · {a.dias === 0 ? "hoy" : `en ${a.dias} días`} ({fmtLarga(a.fecha)})
-                </div>
-                <div style={{ fontSize: 11.5, color: C.sub, marginTop: 2 }}>stock {a.stock} uds · umbral {a.umbral}</div>
-              </div>
+    <div>
+      <SectionTitle title="Previsión de pedidos" desc="Cuándo pedir cada estupefaciente, con el stock estimado a día de hoy."
+        right={<Segmentado value={pestana} onChange={setPestana} opts={[["prevision", "Previsión", <TrendingDown size={15} key="p" />], ["informes", estrecho ? "Informes" : "Aportar informes", <Upload size={15} key="i" />], ["consumos", "Consumos", <ListChecks size={15} key="c" />]]} />} />
+
+      {pestana === "informes" && <AportarInformes fotos={fotos} consumosGuardados={consumosGuardados} mediaDe={consumoDe} onGuardarFotos={onGuardarFotos} onGuardarConsumos={onGuardarConsumos} onIrADetector={onIrADetector} />}
+
+      {pestana === "prevision" && (<div className="ef-in" key="p">
+        <div style={{ display: "flex", gap: "10px 20px", alignItems: "center", flexWrap: "wrap", marginBottom: 20, fontSize: 13, color: C.sub }}>
+          <GroupFilter3 value={grupo} onChange={setGrupo} />
+          <div className="ef-prev-fresco">
+            {[["Último recuento", ultRecuento], ["Informe del SADE", ultFoto], ["Consumo medio", cargaConsumo, viejo]].map(([t, f, mal]) => (
+              <span key={t}><small>{t}</small><b style={{ color: mal ? AMBAR_TXT : undefined }}>{f ? fmtDiaMes(f) : "ninguno"}{mal ? ", desactualizado" : ""}</b></span>
             ))}
           </div>
-          <div style={{ fontSize: 11.5, color: C.sub, marginTop: 9 }}>
-            No se avisa de los que ya tienen pedido en curso registrado en el Registro de pedidos.
-          </div>
-        </Card>
-      )}
-
-      <Card style={{ marginBottom: 16, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-        <GroupFilter3 value={grupo} onChange={setGrupo} />
-        <Badge level="crit">{cuenta("crit")} pedir en menos de 3 días</Badge>
-        <Badge level="warn">{cuenta("warn")} pedir en menos de 15 días</Badge>
-        <Badge level="ok">{cuenta("ok")} sin urgencia</Badge>
-        <Badge level="info">{cuenta("pedido")} con pedido en curso</Badge>
-        <span style={{ fontSize: 12, color: C.sub, marginLeft: "auto" }}>{fuente}</span>
-        <button style={btnGhost} onClick={() => setPantalla("revision")}><RefreshCw size={15} /> Revisar consumos</button>
-      </Card>
-
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(310px,1fr))", gap: 14 }}>
-        {vista.map((p) => (
-          <button key={p.med.codigoV} onClick={() => setDetalle(p.med.codigoV)} style={{
-            textAlign: "left", background: C.card, border: `1px solid ${C.border}`, borderLeft: `4px solid ${COLOR_URGENCIA[p.urgencia]}`,
-            borderRadius: 14, padding: 16, cursor: "pointer", display: "flex", flexDirection: "column", gap: 10,
-          }}>
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "flex-start" }}>
-              <div>
-                <div style={{ fontWeight: 600, color: C.text, fontSize: 14, lineHeight: 1.25 }}>{p.med.nombre}</div>
-                <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: C.sub, marginTop: 3 }}>{p.med.codigoV}</div>
-              </div>
-              {p.med.grupo === "ORAL" ? <Pill size={16} color={C.sub} /> : <Syringe size={16} color={C.sub} />}
-            </div>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 10 }}>
-              <div>
-                <div style={{ fontSize: 22, fontWeight: 600, color: C.text }}>{p.sinDatos ? "—" : Math.round(p.stockActual)}<span style={{ fontSize: 12, fontWeight: 600, color: C.sub }}> uds</span></div>
-                <div style={{ fontSize: 11, color: C.sub }}>−{p.consumoSemanal.toFixed(1)}/semana</div>
-              </div>
-              <Mini p={p} />
-            </div>
-            <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 9, display: "flex", flexDirection: "column", gap: 5 }}>
-              {p.urgencia === "pedido" && <div style={{ marginBottom: 3 }}><Badge level="ok">Pedido en curso · {p.udsEnCurso} uds</Badge></div>}
-              {!p.tieneUmbrales ? <Badge level="none">Sin umbrales en catálogo</Badge>
-                : p.sinDatos ? <Badge level="none">Sin inventarios en 2 meses</Badge> : <>
-                <PrevFila color={C.yellow} icono={<Truck size={13} />} etiqueta="Laboratorio"
-                  valor={p.cruceLab.yaPasado ? "pedir ya" : `${fmtLarga(p.cruceLab.fecha)} · ${p.dLab} d`} />
-                <PrevFila color={C.red} icono={<Siren size={13} />} etiqueta="COFARTE"
-                  valor={p.cruceCofarte.yaPasado ? "pedir ya" : `${fmtLarga(p.cruceCofarte.fecha)} · ${p.dCof} d`} />
-              </>}
-              {p.pocosDatos && !p.sinDatos && <div style={{ fontSize: 11, color: C.sub, fontStyle: "italic" }}>menos de 2 inventarios — proyección desde 1 punto</div>}
-            </div>
-          </button>
+        </div>
+        {!previsiones.length && <Card><Empty icon={<TrendingDown size={26} />} text="No hay ningún consumo registrado. Aporta el informe de consumo medio del SADE para calcular la previsión." /><div style={{ textAlign: "center" }}><button style={btnPrimary} onClick={() => setPestana("informes")}><Upload size={15} /> Aportar informes</button></div></Card>}
+        {secciones.map(([u, titulo, lista]) => (
+          <section key={u} style={{ marginBottom: 24 }}>
+            <h3 style={{ display: "flex", gap: 8, alignItems: "center", margin: "0 0 10px", fontSize: 15, fontWeight: 600, color: C.text }}>
+              <span aria-hidden style={{ width: 8, height: 8, borderRadius: 999, background: COLOR_URGENCIA[u] === C.border ? C.muted : COLOR_URGENCIA[u] }} />{titulo}<span style={{ fontWeight: 400, color: C.muted }}>{lista.length}</span>
+            </h3>
+            <Card style={{ padding: 0, overflow: "hidden" }}><CabeceraPrevision />{lista.map((p) => <FilaPrevision key={p.med.codigoV} p={p} onClick={() => abrir(p.med.codigoV)} />)}</Card>
+          </section>
         ))}
-      </div>
+        {previsiones.length > 0 && <div style={{ fontSize: 12, color: C.sub }}>La línea es el stock previsto: verde sobre el máximo, ámbar por debajo del máximo (laboratorio) y roja por debajo del mínimo (COFARTE).
+          {sinConsumo.length > 0 && <> {sinConsumo.length} medicamentos sin consumo quedan fuera. <button onClick={() => setPestana("consumos")} style={{ background: "none", border: "none", padding: 0, color: C.accent, cursor: "pointer", fontSize: 12, textDecoration: "underline" }}>Añadir consumos</button></>}
+        </div>}
+      </div>)}
 
-      {sinConsumo.length > 0 && (
-        <Card style={{ marginTop: 14, padding: 14 }}>
-          <div style={{ fontWeight: 600, color: C.sub, fontSize: 12.5, display: "flex", gap: 7, alignItems: "center" }}>
-            <Info size={14} /> Sin consumo registrado — quedan fuera de la previsión ({sinConsumo.length})
-          </div>
-          <ul style={{ margin: "7px 0 0", paddingLeft: 20, fontSize: 12.5, color: C.text, columns: 2, columnGap: 24 }}>
-            {sinConsumo.map((m) => (
-              <li key={m.codigoV} style={{ breakInside: "avoid" }}>{m.nombre} — <b style={{ fontFamily: FONT_MONO }}>{m.codigoV}</b></li>
-            ))}
-          </ul>
-          <button style={{ ...btnGhost, marginTop: 10, fontSize: 13 }} onClick={() => { setSoloConConsumo(false); setPantalla("revision"); }}>Añadir consumos</button>
-        </Card>
-      )}
-    </PrevMarco>
+      {pestana === "consumos" && (<div className="ef-in" key="c">
+        <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", marginBottom: 16 }}>
+          <GroupFilter3 value={grupo} onChange={setGrupo} />
+          <span style={{ fontSize: 13, color: C.sub, flex: 1, minWidth: 220 }}>Manda la cifra en uso. El Histórico solo la comprueba y avisa si se diferencian más de un {DESVIO_CONSUMO * 100}&nbsp;%.</span>
+          <button style={{ ...btnPrimary, opacity: hayEdiciones && !guardando ? 1 : 0.5 }} disabled={!hayEdiciones || guardando} onClick={guardarManual}><Save size={15} /> Guardar cambios</button>
+        </div>
+        <Card style={{ padding: 0, overflow: "hidden" }}><div style={{ overflowX: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 760 }}>
+            <thead><tr>{["Medicamento", "Código V", "Consumo semanal en uso", "Según el Histórico", "Actualizado"].map((t) => <th key={t} style={th}>{t}</th>)}</tr></thead>
+            <tbody>{meds.filter(enGrupo).map((m) => {
+              const cv = m.codigoV, calc = gastoCalculado(cv, fotos), f = guardados[cv]?.fechaCarga, d = f ? diasDesde(f) : null;
+              return (
+                <tr key={cv} className="ef-row">
+                  <td style={{ ...td, minWidth: 240 }}>{m.nombre}</td>
+                  <td style={{ ...td, fontFamily: FONT_MONO, fontSize: 12 }}>{cv}</td>
+                  <td style={td}><input aria-label={`Consumo semanal de ${m.nombre}`} value={ediciones[cv] ?? (numConsumo(guardados[cv]?.media) != null ? String(guardados[cv].media).replace(".", ",") : "")} placeholder="—" inputMode="decimal"
+                    onChange={(e) => setEdiciones({ ...ediciones, [cv]: e.target.value.replace(/[^\d.,]/g, "") })} style={{ ...miniInput, width: 92, borderColor: ediciones[cv] != null ? C.accent : C.border }} /></td>
+                  <td style={td}><Contraste media={consumoDe(cv)} calculado={calc ? calc.semanal : null} /></td>
+                  <td style={{ ...td, fontSize: 12, color: C.sub }}>{ediciones[cv] != null ? "sin guardar" : f ? <>{fmtLarga(parseFechaISO(f))}{d > CONSUMO_CADUCA && <span style={{ color: C.yellow, fontWeight: 600 }}> · hace {d} días</span>}</> : "—"}</td>
+                </tr>
+              );
+            })}</tbody>
+          </table>
+        </div></Card>
+      </div>)}
+    </div>
   );
 }
 
@@ -4381,6 +4429,18 @@ const NAV = [
   ["configuracion", "Configuración", Settings],
 ];
 
+/* ---------------------------------------------------------------------------
+   PREVIEW DE PREVISIÓN — SOLO LECTURA (rama feat/prevision-informes)
+   Fuera del dominio de producción la app NO escribe nada en la base de datos ni en el
+   Sheet, y no sincroniza pedidos. QUITAR AL INCORPORAR LA RAMA.
+--------------------------------------------------------------------------- */
+const DOMINIO_PRODUCCION = "estupefacientes.vercel.app";
+const SOLO_LECTURA = typeof window !== "undefined" && window.location.hostname !== DOMINIO_PRODUCCION;
+function apiSoloLectura(api) {
+  const bloquear = () => Promise.reject(new Error("Vista previa de solo lectura: no se guarda nada"));
+  return { ...api, append: bloquear, appendMany: bloquear, update: bloquear, remove: bloquear };
+}
+
 export default function App() {
   const [view, setView] = useState("inicio");
   const isMobile = useIsMobile();
@@ -4392,7 +4452,7 @@ export default function App() {
     const base = DATA_BACKEND === "supabase"
       ? makeSupabaseApi({ url: ENV.VITE_SUPABASE_URL, anonKey: ENV.VITE_SUPABASE_ANON_KEY, sheetsApi })
       : sheetsApi;
-    return base;
+    return SOLO_LECTURA ? apiSoloLectura(base) : base;
   }, [sheetsApi]);
   const [openSettings, setOpenSettings] = useState(false);
   const [toast, setToast] = useState(null);
@@ -4405,6 +4465,8 @@ export default function App() {
   const [caducados, setCaducados] = useState(() => lsGet(LS.data("Caducados"), []));
   const [incidencias, setIncidencias] = useState(() => lsGet(LS.data("Incidencias"), []));
   const [consumos, setConsumos] = useState(() => lsGet(LS.data("Consumos"), [])); // Previsión (F7)
+  const [fotosSade, setFotosSade] = useState(() => lsGet(LS.data("StockSade"), [])); // stock del SADE, aparte de los inventarios
+  const [archivosDetector, setArchivosDetector] = useState(null); // informes que pasan de Previsión al Detector
   const [meds, setMeds] = useState(() => lsGet(LS.data("Catalogo"), ALL_MEDS));
   const [alertas, setAlertas] = useState(() => lsGet(LS.data("Alertas"), []));
   const [config, setConfig] = useState(() => mergeConfig(lsGet(LS.data("Config"), null))); // niveles de descuadre/alerta (#5/#6/#22)
@@ -4423,13 +4485,14 @@ export default function App() {
 
   // Previsión (F7): los avisos «hay que pedir» se calculan al cargar, con los consumos
   // guardados + inventarios + pedidos ya en memoria, para que Inicio los muestre sin abrir
-  // la pestaña. Usa el catálogo del módulo (ALL_MEDS), la misma fuente que Previsión.
+  // la pestaña. Máximos y mínimos, los de Configuración, igual que en Previsión.
+  const medsPrevision = useMemo(() => conUmbrales(ALL_MEDS, meds), [meds]);
   const avisosPrevision = useMemo(() => {
-    const previsiones = ALL_MEDS
-      .map((m) => { const media = mediaConsumoValida(consumos, m.codigoV); return media != null ? preverMedicamento(m, media, { inventarios, pedidos }) : null; })
+    const previsiones = medsPrevision
+      .map((m) => { const media = mediaConsumoValida(consumos, m.codigoV); return media != null ? preverMedicamento(m, media, { inventarios, pedidos, fotos: fotosSade }) : null; })
       .filter(Boolean);
     return construirAvisos(previsiones);
-  }, [consumos, inventarios, pedidos]);
+  }, [medsPrevision, consumos, inventarios, pedidos, fotosSade]);
 
   const notify = (msg, tone = "ok") => { setToast({ msg, tone }); setTimeout(() => setToast(null), 3200); };
 
@@ -4439,6 +4502,7 @@ export default function App() {
   useEffect(() => { lsSet(LS.data("Caducados"), caducados); }, [caducados]);
   useEffect(() => { lsSet(LS.data("Incidencias"), incidencias); }, [incidencias]);
   useEffect(() => { lsSet(LS.data("Consumos"), consumos); }, [consumos]);
+  useEffect(() => { lsSet(LS.data("StockSade"), fotosSade); }, [fotosSade]);
   useEffect(() => { lsSet(LS.data("Catalogo"), meds); }, [meds]);
   useEffect(() => { lsSet(LS.data("Alertas"), alertas); }, [alertas]);
   useEffect(() => { lsSet(LS.data("Config"), config); }, [config]);
@@ -4447,12 +4511,19 @@ export default function App() {
 
   // Vuelca la cola de escrituras pendientes al backend (idempotente por id)
   const flush = async () => {
+    if (SOLO_LECTURA) return outboxRead().length; // vista previa: no se envía la cola
     const restantes = await outboxFlush(api, (op, e) => notify(`⚠️ Un cambio en ${op.sheet} no se pudo guardar y se ha apartado para revisión: ${e.message}`, "crit"));
     setPendientes(restantes); return restantes;
   };
 
   // Carga desde Sheets (incluye el catálogo de medicamentos de la hoja "Catalogo")
   const cargar = async ({ silencioso = false } = {}) => {
+    if (DEMO) {
+      const d = (await import("./prevision/demo.js")).datosDemo(ALL_MEDS);
+      setInventarios(d.inventarios); setPedidos(d.pedidos); setConsumos(d.consumos); setFotosSade(d.fotos);
+      setMeds(ALL_MEDS); setAlertas([]); setIncidencias([]); setCaducados([]);
+      return;
+    }
     if (!api.connected()) return;
     setSyncing(true);
     try {
@@ -4489,6 +4560,10 @@ export default function App() {
         const con = await api.list("Consumos");
         if (con && con.rows) setConsumos(con.rows);
       } catch (e4) { /* backend sin hoja Consumos (aún sin desplegar): se mantienen los locales */ }
+      try {
+        const st = await api.list("StockSade");
+        if (st && st.rows) setFotosSade(st.rows);
+      } catch (e5) { /* tabla stock_sade sin crear: se mantienen las locales */ }
       if (!silencioso) notify(`Datos cargados desde ${BACKEND_NOMBRE}`);
     } catch (e) { notify(`Sin conexión con ${BACKEND_NOMBRE} — trabajando en local`, "warn"); }
     setSyncing(false);
@@ -4497,7 +4572,7 @@ export default function App() {
 
   // Supabase: cuando otro equipo guarda algo, se recargan los datos al momento
   useEffect(() => {
-    if (!api.subscribe) return undefined;
+    if (!api.subscribe || SOLO_LECTURA) return undefined; // en la vista previa, recargar borraría lo que estés probando
     return api.subscribe(() => cargar({ silencioso: true }));
     // eslint-disable-next-line
   }, [api]);
@@ -4512,6 +4587,7 @@ export default function App() {
 
   // Encola una escritura (persistida en el outbox) y la intenta enviar ya si hay conexión
   const enqueue = async (op) => {
+    if (SOLO_LECTURA) return 0; // vista previa: no se encola ni se envía nada
     const n = outboxAdd(op); setPendientes(n); return flush();
   };
 
@@ -4686,6 +4762,7 @@ export default function App() {
   datosSyncRef.current = { cnCatalogo, meds, config };
   const sincronizarPedidos = async () => {
     if (syncPedRef.current) return;
+    if (SOLO_LECTURA) return; // vista previa: no se sincroniza el Sheet
     if (!api.connected() || isOffline() || !api.leerRegistroPedidos) return;
     syncPedRef.current = true;
     setSyncPed((s) => ({ ...s, enCurso: true }));
@@ -4789,6 +4866,17 @@ export default function App() {
     notify("Consumos guardados" + pendSuffix());
   };
 
+  // Fotos de stock del SADE: se acumulan (historial). El id sale del contenido del informe,
+  // así que repetir el mismo no duplica nada.
+  const guardarFotosSade = async (filas) => {
+    const ya = new Set(fotosSade.map((f) => f.id));
+    const nuevas = filas.filter((f) => !ya.has(f.id));
+    if (!nuevas.length) { notify("Este informe ya estaba guardado"); return; }
+    setFotosSade((prev) => [...prev, ...nuevas]);
+    await enqueue({ action: "appendMany", sheet: "StockSade", rows: nuevas });
+    notify(`Stock del SADE guardado: ${nuevas.length} medicamentos` + pendSuffix());
+  };
+
   // Resumen ligero del último análisis del Detector (solo recuento, sin checklist)
   const registrarResumenAlertas = (r) => { setResumenAlertas(r); if (r.criticas > 0) notify(`Detector: ${r.criticas} alertas críticas en el último análisis`, "warn"); };
   // Guarda la tabla completa del cruce en la pestaña "Cruces" (por lotes, vía cola offline-first)
@@ -4881,6 +4969,12 @@ export default function App() {
       {/* CONTENIDO */}
       <main style={{ flex: 1, overflowY: "auto", padding: isMobile ? "16px 14px 40px" : "28px 32px 56px", minWidth: 0 }}>
        <div style={{ maxWidth: 1480, margin: "0 auto" }}>
+        {SOLO_LECTURA && (
+          <div style={{ display: "flex", gap: 10, alignItems: "center", background: C.card, border: `1px solid ${C.border}`, borderRadius: 10, padding: "8px 12px", marginBottom: 20, fontSize: 13, color: C.sub }}>
+            <span style={{ fontFamily: FONT_MONO, fontSize: 12, color: C.accent, background: C.accentTint, borderRadius: 5, padding: "2px 6px" }}>preview</span>
+            {DEMO ? "Datos inventados para enseñar la pantalla. Nada llega a la base de datos" : "Vista previa de solo lectura: puedes probarlo todo, pero nada llega a la base de datos"}
+          </div>
+        )}
         {!connected && (
           <div style={{ background: C.yellowBg, border: `1px solid ${C.yellow}`, color: "#854d0e", borderRadius: 12, padding: "10px 14px", marginBottom: 18, fontSize: 13, display: "flex", gap: 8, alignItems: "center" }}>
             <CloudOff size={16} /> Modo local: los datos se guardan en este equipo y se sincronizarán con {BACKEND_NOMBRE} cuando haya conexión.
@@ -4892,8 +4986,8 @@ export default function App() {
         {view === "inicio" && <Inicio pedidos={pedidos} inventarios={inventarios} incidencias={incidencias} alertas={alertas} resumenAlertas={resumenAlertas} medByV={medByV} config={config} goTo={setView} avisosPrevision={avisosPrevision} hayConsumos={consumos.length > 0} />}
         {view === "inventario" && <InventarioSemanal onSaved={guardarInventario} avisos={avisosRepo} meds={meds} medByV={medByV} config={config} inventarios={inventarios} inicioFecha={invInicio && invInicio.fecha} inicioGrupo={invInicio && invInicio.grupo} onConsumidoInicio={() => setInvInicio(null)} pedidos={pedidos} onIrAPedidos={() => setView("pedidos")} />}
         {view === "anteriores" && <InventariosAnteriores inventarios={inventarios} config={config} medByV={medByV} pedidos={pedidos} onEdit={guardarEdicionInventario} onCrearIncidencia={crearIncidenciaDesdeDescuadre} onCompletar={completarInventario} onToggleCuadre={marcarCuadre} onIrAPedidos={() => setView("pedidos")} />}
-        {view === "prevision" && <Prevision inventarios={inventarios} pedidos={pedidos} consumosGuardados={consumos} onGuardarConsumos={guardarConsumos} />}
-        {view === "detector" && <DetectorAlertas onResumen={registrarResumenAlertas} onGuardarCruce={guardarCruce} sheetsConnected={connected} onNombrePaciente={() => notify("⚠️ Posible nombre de paciente detectado y excluido del procesamiento", "crit")} medByV={medByV} />}
+        {view === "prevision" && <Prevision meds={medsPrevision} inventarios={inventarios} pedidos={pedidos} consumosGuardados={consumos} fotos={fotosSade} onGuardarConsumos={guardarConsumos} onGuardarFotos={guardarFotosSade} onIrADetector={(a) => { setArchivosDetector(a); setView("detector"); }} />}
+        {view === "detector" && <DetectorAlertas onResumen={registrarResumenAlertas} onGuardarCruce={guardarCruce} sheetsConnected={connected} onNombrePaciente={() => notify("⚠️ Posible nombre de paciente detectado y excluido del procesamiento", "crit")} medByV={medByV} archivos={archivosDetector} />}
         {view === "alertas" && <AlertasView alertas={alertas} onEstado={marcarAlerta} onPedir={pedirDesdeAlerta} />}
         {view === "pedidos" && <RegistroPedidos pedidos={pedidos} onCreate={crearPedido} onUpdate={actualizarPedido} meds={meds} cnMap={cnMap} cnCatalogo={cnCatalogo} prefill={pedidoPrefill} clearPrefill={() => setPedidoPrefill(null)} config={config} onSaveConfig={guardarConfig} onLeerRegistro={leerRegistroPedidos} onListPedidos={listarPedidosServidor} onConfirmSync={confirmarSyncPedidos} syncPed={syncPed} onSyncAhora={sincronizarPedidos} onAplicarSheet={aplicarCambioSheet} onMantenerApp={mantenerPedidoApp} />}
         {view === "caducados" && <Caducados caducados={caducados} onCreate={crearCaducado} meds={meds} cnMap={cnMap} declaraciones={declaraciones} onNuevaDeclaracion={nuevaDeclaracion} />}

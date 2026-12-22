@@ -33,6 +33,7 @@ export const SCHEMA = {
   Cruces: { table: "cruces", fields: { medicamento: T.text, codigoV: T.text, fecha: T.date, tipo: T.text, medico: T.text, cantidad: T.num, cantFinal: T.num, usuario: T.text, alertas: T.text, nivel: T.text, intervalo: T.text } },
   Alertas: { table: "alertas", fields: { origen: T.text, tipo: T.text, codigos: T.text, codigoV: T.text, medicamento: T.text, nivel: T.text, fecha: T.date, detalle: T.text, estado: T.text } },
   Consumos: { table: "consumos", fields: { codigoV: T.text, media: T.num, origen: T.text, fechaCarga: T.date } },
+  StockSade: { table: "stock_sade", fields: { codigoV: T.text, stock: T.num, fecha: T.date, fechaMov: T.date, desde: T.date, consumoSemanal: T.num, origen: T.text, fechaCarga: T.date } },
   Catalogo: { table: "catalogo", fields: { codigoV: T.text, nombre: T.text, grupo: T.text, min: T.int, max: T.int } },
   // Filas especiales de "Catalogo" (id __config__, __cncatalog__, __declaraciones__)
   AppConfig: { table: "app_config", fields: { nombre: T.text, json: T.text } },
@@ -235,12 +236,16 @@ export function makeSupabaseApi({ url, anonKey, sheetsApi }) {
     subscribe(onChange) {
       if (!sb) return () => {};
       let t = null;
-      const ch = sb.channel("estupefarma-cambios");
-      TABLAS.forEach((table) => ch.on("postgres_changes", { event: "*", schema: "public", table }, () => {
-        clearTimeout(t); t = setTimeout(onChange, 800);
-      }));
-      ch.subscribe();
-      return () => { clearTimeout(t); sb.removeChannel(ch); };
+      // stock_sade va en su propio canal: si la tabla aún no existe, no tumba los avisos del resto
+      const canales = [TABLAS.filter((x) => x !== "stock_sade"), ["stock_sade"]].map((tablas, i) => {
+        const ch = sb.channel("estupefarma-cambios" + (i ? "-sade" : ""));
+        tablas.forEach((table) => ch.on("postgres_changes", { event: "*", schema: "public", table }, () => {
+          clearTimeout(t); t = setTimeout(onChange, 800);
+        }));
+        ch.subscribe();
+        return ch;
+      });
+      return () => { clearTimeout(t); canales.forEach((ch) => sb.removeChannel(ch)); };
     },
   };
 }
