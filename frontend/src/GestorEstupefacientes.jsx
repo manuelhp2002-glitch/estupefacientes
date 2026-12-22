@@ -3829,7 +3829,7 @@ function Grafica({ p }) {
     .filter(([c]) => c && !c.yaPasado && c.dias <= diasFin)
     .map(([c, v, color]) => ({ x: X(h0.getTime() + ((p.stockActual - v) / diario) * DIA), y: Y(v), color, txt: fmtDiaMes(c.fecha) })).filter((c) => c.x - h.x > 14) : [];
   // Los umbrales se rotulan a la derecha, donde la línea ya ha bajado, salvo que un cruce caiga ahí
-  const rotuloDcha = cruces.every((c) => c.x < W - MR - 140);
+  const rotuloDcha = cruces.every((c) => c.x < W - MR - 140) && !(p.tieneUmbrales && [p.med.max, p.med.min].some((v) => Math.abs(Y(previsto(diasFin)) - Y(v)) < 28));
   const marcasX = ticksSinSolape([{ ...h, txt: "hoy", fijo: true }, ...hist.map((d) => ({ x: d.x, txt: fmtDiaMes(d.fecha) })),
     ...Array.from({ length: Math.floor(diasFin / 7) }, (_, i) => { const f = new Date(h0.getFullYear(), h0.getMonth(), h0.getDate() + (i + 1) * 7); return { x: X(f.getTime()), txt: fmtDiaMes(f) }; })], estrecho ? 58 : 68)
     .filter((d) => d.x <= W - MR - 14 || d.fijo);
@@ -3921,7 +3921,7 @@ async function leerHojasExcel(file) {
 
 // Minigráfica de cada fila: últimas 4 semanas y próximos 60 días, con los dos umbrales
 const HORIZONTE = 60, PASADO = 28;
-const etqCruce = (c) => c.yaPasado ? "ya" : c.dias === 0 ? "hoy" : `${fmtDiaMes(c.fecha)}${c.dias <= HORIZONTE ? ` · ${c.dias} d` : ""}`;
+const etqCruce = (c) => c.yaPasado ? "ya" : c.dias === 0 ? "hoy" : `${fmtDiaMes(c.fecha)}${c.dias <= HORIZONTE ? ` · ${c.dias} d` : c.dias > 180 ? ` ${c.fecha.getFullYear()}` : ""}`;
 function MiniPrevision({ p }) {
   const [id] = useState(() => "mini" + (++gradSeq));
   const { max, min } = p.med, h0 = hoy0().getTime(), diario = p.consumoSemanal / 7;
