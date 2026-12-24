@@ -10,6 +10,7 @@ import { nombreSinCodigoV, numeroAlbaran, filtrarParaAlbaran } from "./albaran/a
 import { invRowId, tieneValor, soloEnteroNoNeg, estadoInventario, nivelEstado, borradorKey } from "./inventario/inventarioRapido.js";
 import { pedidosEnCursoA, resumenPedidoEnCurso, DIAS_RETRASO_PEDIDO } from "./inventario/pedidoEnCurso.js";
 import { accionesCuadre, fraseAccion, resumenCuadre, ORDEN_TIPO } from "./inventario/comoCuadrar.js";
+import { umbralesDeMed } from "./prevision/catalogoPrevision.js";
 import {
   Home, ClipboardList, History, ShieldAlert, PackageSearch, CalendarX,
   AlertTriangle, Plus, Save, X, Upload, Search, CheckCircle2, Clock,
@@ -113,6 +114,9 @@ const catalog = (grupo) =>
   (grupo === "ORAL" ? CATALOGO_ORALES : CATALOGO_IV).map(([cod, nombre, max, min]) => ({
     codigoV: cod, nombre, max, min, grupo,
   }));
+// SEMILLA: no usar para cálculos (umbrales, niveles, fechas, avisos). La fuente real
+// es el catálogo guardado en Configuración (estado `meds` / `medByV` de App). ALL_MEDS
+// solo sirve como valor inicial de `meds` y como respaldo cuando `catalogo` viene vacío.
 const ALL_MEDS = [...catalog("ORAL"), ...catalog("IV")];
 const medByV = Object.fromEntries(ALL_MEDS.map((m) => [m.codigoV, m]));
 
@@ -3731,7 +3735,9 @@ function preverMedicamento(med, consumoSemanal, ctx) {
   const sinDatos = origen == null;
 
   const consumoDiario = consumoSemanal / 7;
-  const tieneUmbrales = med.max != null && med.min != null && !(med.max === 0 && med.min === 0);
+  // Umbrales SIEMPRE del catálogo que llega en `med` (el guardado en Configuración).
+  // umbralesDeMed trata max/min vacíos como «sin umbrales» y tolera strings del editor.
+  const { max: umbralLab, min: umbralCofarte, tieneUmbrales } = umbralesDeMed(med);
   const enCurso = pedidosEnCurso(med.codigoV, pedidos);
   const udsEnCurso = enCurso.reduce((s, p) => s + p.uds, 0);
 
@@ -3740,8 +3746,8 @@ function preverMedicamento(med, consumoSemanal, ctx) {
     if (stockActual <= umbral) return { fecha: origen.fecha, yaPasado: true };
     return { fecha: addDays(origen.fecha, Math.floor((stockActual - umbral) / consumoDiario)), yaPasado: false };
   };
-  const cruceLab = cruce(med.max);
-  const cruceCofarte = cruce(med.min);
+  const cruceLab = cruce(umbralLab);
+  const cruceCofarte = cruce(umbralCofarte);
 
   const historicoPlot = ultimo ? historico : (origen ? [{ fecha: origen.fecha, stock: origen.stock }] : []);
   const proyeccion = [];
@@ -3980,7 +3986,9 @@ function PrevMarco({ children }) {
   );
 }
 
-function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onGuardarConsumos, onAvisos }) {
+function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onGuardarConsumos, onAvisos, meds = [], medByV = {} }) {
+  // `meds` y `medByV` son el catálogo GUARDADO en Configuración (estado de App). El prop
+  // `medByV` sombrea al medByV de módulo, así todo uso interno pasa a usar el guardado.
   const [consumos, setConsumos] = useState(() => {
     const m = {};
     (consumosGuardados || []).forEach((c) => {
@@ -4004,8 +4012,8 @@ function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onG
     const v = Number(String(consumos[codigoV]?.media ?? "").replace(",", "."));
     return isFinite(v) && v > 0 ? v : null;
   };
-  const conConsumo = ALL_MEDS.filter((m) => consumoValido(m.codigoV) != null);
-  const sinConsumo = ALL_MEDS.filter((m) => consumoValido(m.codigoV) == null);
+  const conConsumo = meds.filter((m) => consumoValido(m.codigoV) != null);
+  const sinConsumo = meds.filter((m) => consumoValido(m.codigoV) == null);
 
   const previsiones = useMemo(() => conConsumo
     .map((m) => preverMedicamento(m, consumoValido(m.codigoV), { inventarios, pedidos, stockOverride: stockManual[m.codigoV] }))
@@ -4013,7 +4021,7 @@ function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onG
       const rank = { crit: 0, warn: 1, ok: 2, pedido: 3, none: 4 };
       if (rank[a.urgencia] !== rank[b.urgencia]) return rank[a.urgencia] - rank[b.urgencia];
       return (a.dLab ?? 9999) - (b.dLab ?? 9999);
-    }), [consumos, stockManual, inventarios, pedidos]); // eslint-disable-line
+    }), [consumos, stockManual, inventarios, pedidos, meds]); // eslint-disable-line
 
   const avisos = useMemo(() => construirAvisos(previsiones), [previsiones]);
   useEffect(() => { if (onAvisos && pantalla === "lista") onAvisos(avisos); }, [avisos, pantalla]); // eslint-disable-line
@@ -4068,7 +4076,7 @@ function Prevision({ inventarios = [], pedidos = [], consumosGuardados = [], onG
 
   /* PANTALLA 1 · REVISIÓN DE CONSUMOS */
   if (pantalla === "revision") {
-    const filas = ALL_MEDS
+    const filas = meds
       .filter((m) => grupo === "TODOS" || m.grupo === grupo)
       .filter((m) => !soloConConsumo || consumoValido(m.codigoV) != null);
     const desactualizados = conConsumo.filter((m) => {
@@ -4423,13 +4431,14 @@ export default function App() {
 
   // Previsión (F7): los avisos «hay que pedir» se calculan al cargar, con los consumos
   // guardados + inventarios + pedidos ya en memoria, para que Inicio los muestre sin abrir
-  // la pestaña. Usa el catálogo del módulo (ALL_MEDS), la misma fuente que Previsión.
+  // la pestaña. Usa el catálogo GUARDADO en Configuración (`meds`), igual que Previsión,
+  // para que los umbrales (max/min) sean los editados, no los fijos de ALL_MEDS.
   const avisosPrevision = useMemo(() => {
-    const previsiones = ALL_MEDS
+    const previsiones = meds
       .map((m) => { const media = mediaConsumoValida(consumos, m.codigoV); return media != null ? preverMedicamento(m, media, { inventarios, pedidos }) : null; })
       .filter(Boolean);
     return construirAvisos(previsiones);
-  }, [consumos, inventarios, pedidos]);
+  }, [consumos, inventarios, pedidos, meds]);
 
   const notify = (msg, tone = "ok") => { setToast({ msg, tone }); setTimeout(() => setToast(null), 3200); };
 
@@ -4892,7 +4901,7 @@ export default function App() {
         {view === "inicio" && <Inicio pedidos={pedidos} inventarios={inventarios} incidencias={incidencias} alertas={alertas} resumenAlertas={resumenAlertas} medByV={medByV} config={config} goTo={setView} avisosPrevision={avisosPrevision} hayConsumos={consumos.length > 0} />}
         {view === "inventario" && <InventarioSemanal onSaved={guardarInventario} avisos={avisosRepo} meds={meds} medByV={medByV} config={config} inventarios={inventarios} inicioFecha={invInicio && invInicio.fecha} inicioGrupo={invInicio && invInicio.grupo} onConsumidoInicio={() => setInvInicio(null)} pedidos={pedidos} onIrAPedidos={() => setView("pedidos")} />}
         {view === "anteriores" && <InventariosAnteriores inventarios={inventarios} config={config} medByV={medByV} pedidos={pedidos} onEdit={guardarEdicionInventario} onCrearIncidencia={crearIncidenciaDesdeDescuadre} onCompletar={completarInventario} onToggleCuadre={marcarCuadre} onIrAPedidos={() => setView("pedidos")} />}
-        {view === "prevision" && <Prevision inventarios={inventarios} pedidos={pedidos} consumosGuardados={consumos} onGuardarConsumos={guardarConsumos} />}
+        {view === "prevision" && <Prevision inventarios={inventarios} pedidos={pedidos} consumosGuardados={consumos} onGuardarConsumos={guardarConsumos} meds={meds} medByV={medByV} />}
         {view === "detector" && <DetectorAlertas onResumen={registrarResumenAlertas} onGuardarCruce={guardarCruce} sheetsConnected={connected} onNombrePaciente={() => notify("⚠️ Posible nombre de paciente detectado y excluido del procesamiento", "crit")} medByV={medByV} />}
         {view === "alertas" && <AlertasView alertas={alertas} onEstado={marcarAlerta} onPedir={pedirDesdeAlerta} />}
         {view === "pedidos" && <RegistroPedidos pedidos={pedidos} onCreate={crearPedido} onUpdate={actualizarPedido} meds={meds} cnMap={cnMap} cnCatalogo={cnCatalogo} prefill={pedidoPrefill} clearPrefill={() => setPedidoPrefill(null)} config={config} onSaveConfig={guardarConfig} onLeerRegistro={leerRegistroPedidos} onListPedidos={listarPedidosServidor} onConfirmSync={confirmarSyncPedidos} syncPed={syncPed} onSyncAhora={sincronizarPedidos} onAplicarSheet={aplicarCambioSheet} onMantenerApp={mantenerPedidoApp} />}
