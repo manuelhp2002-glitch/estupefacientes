@@ -6,15 +6,16 @@
 //   · Con un informe del SADE posterior al recuento: recuento + lo que haya variado
 //     el SADE desde el D07 de ese recuento (así se conserva el descuadre conocido).
 //   · Sin recuento, o sin su D07: la foto del SADE tal cual, avisando.
-//   · Desde el último dato hasta hoy se resta el consumo medio y se suman los
+//   · Desde el último dato hasta hoy se resta el gasto medio y se suman los
 //     pedidos recibidos después.
+//   · El gasto sale SOLO del Histórico de movimientos (4 semanas o más). El informe de
+//     consumo medio del SADE no se usa: no cuenta las dispensaciones grandes.
 //   · Nada de esto modifica los inventarios ni los avisos del inventario semanal.
 // =============================================================================
 
 export const VENTANA_DIAS = 62;     // antigüedad máxima de un recuento o de una foto
 export const UMBRAL_AMARILLO = 15;  // pedir a laboratorio en menos de 15 días
 export const UMBRAL_ROJO = 3;       // pedir a laboratorio en menos de 3 días
-export const DESVIO_CONSUMO = 0.25; // aviso si mi cálculo difiere más de un 25 % del SADE
 export const DIAS_MIN_CONSUMO = 28; // semanas mínimas de Histórico para calcular el gasto
 
 const DIA = 86400000;
@@ -95,7 +96,6 @@ export function estimarStock(codigoV, { inventarios, fotos, recepciones, consumo
   };
 }
 
-// Fechas en las que el stock de hoy baja de MAX (laboratorio) y de MIN (COFARTE).
 /**
  * Los medicamentos de `base` con el máximo y el mínimo de `catalogo` (Configuración).
  * Vacío en Configuración = sin aviso; si el medicamento no está allí, se queda con los de `base`.
@@ -106,6 +106,7 @@ export function conUmbrales(base, catalogo) {
   return base.map((m) => { const c = porCodigo.get(m.codigoV); return c ? { ...m, max: num(c.max), min: num(c.min) } : m; });
 }
 
+// Fechas en las que el stock de hoy baja de MAX (laboratorio) y de MIN (COFARTE).
 export function proyectar({ stock, consumoSemanal, min, max, hayPedido = false, hoy = new Date() }) {
   const h = inicioDia(hoy);
   const diario = consumoSemanal / 7;
@@ -146,10 +147,4 @@ export function gastoCalculado(codigoV, fotos) {
     .filter((f) => f.desde && f.hasta)
     .sort((a, b) => a.hasta - b.hasta);
   return validas[validas.length - 1] || null;
-}
-// Desvío relativo respecto a la media del SADE; `avisa` si supera el 25 %.
-export function contrastar(mediaSade, calculado) {
-  if (!(mediaSade > 0) || calculado == null) return null;
-  const desvio = (calculado - mediaSade) / mediaSade;
-  return { desvio, avisa: Math.abs(desvio) > DESVIO_CONSUMO };
 }

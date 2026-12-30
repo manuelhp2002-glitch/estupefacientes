@@ -10,8 +10,8 @@ import { nombreSinCodigoV, numeroAlbaran, filtrarParaAlbaran } from "./albaran/a
 import { invRowId, tieneValor, soloEnteroNoNeg, estadoInventario, nivelEstado, borradorKey } from "./inventario/inventarioRapido.js";
 import { pedidosEnCursoA, resumenPedidoEnCurso, DIAS_RETRASO_PEDIDO } from "./inventario/pedidoEnCurso.js";
 import { accionesCuadre, fraseAccion, resumenCuadre, ORDEN_TIPO } from "./inventario/comoCuadrar.js";
-import { estimarStock, proyectar, conUmbrales, gastoCalculado, contrastar, UMBRAL_AMARILLO, DESVIO_CONSUMO, DIAS_MIN_CONSUMO } from "./prevision/stockEstimado.js";
-import { reconocerInforme, leerConsumo, leerHistorico, fotosDesdeHistorico } from "./prevision/informesSade.js";
+import { estimarStock, proyectar, conUmbrales, gastoCalculado, UMBRAL_AMARILLO, DIAS_MIN_CONSUMO } from "./prevision/stockEstimado.js";
+import { reconocerInforme, leerHistorico, fotosDesdeHistorico } from "./prevision/informesSade.js";
 import {
   Home, ClipboardList, History, ShieldAlert, PackageSearch, CalendarX,
   AlertTriangle, Plus, Save, X, Upload, Search, CheckCircle2, Clock,
@@ -3233,7 +3233,7 @@ function PanelStock({ inventarios, medByV }) {
   );
 }
 
-function Inicio({ pedidos = [], inventarios, incidencias, alertas, resumenAlertas, medByV, config, goTo, avisosPrevision = [], hayConsumos }) {
+function Inicio({ pedidos = [], inventarios, incidencias, alertas, resumenAlertas, medByV, config, goTo, avisosPrevision = [], hayGasto }) {
   const fechas = [...new Set(inventarios.map((r) => r.fecha))].sort().reverse();
   const ultima = fechas[0];
   const ultInv = inventarios.filter((r) => r.fecha === ultima);
@@ -3328,8 +3328,8 @@ function Inicio({ pedidos = [], inventarios, incidencias, alertas, resumenAlerta
           <div style={{ fontSize: 16, fontWeight: 500, color: C.text, display: "flex", gap: 10, alignItems: "center" }}><TrendingDown size={18} color={C.muted} /> Previsión de pedidos</div>
           <button style={btnGhost} onClick={() => goTo("prevision")}>Ver previsión <ArrowRight size={14} /></button>
         </div>
-        {!hayConsumos ? (
-          <div style={{ marginTop: 10, fontSize: 13, color: C.sub }}>No hay consumos registrados. Introdúcelos en Previsión para calcular cuándo pedir cada estupefaciente.</div>
+        {!hayGasto ? (
+          <div style={{ marginTop: 10, fontSize: 13, color: C.sub }}>Falta el Histórico del SADE. Apórtalo en Previsión para calcular cuándo pedir cada estupefaciente.</div>
         ) : avisosPrevision.length === 0 ? (
           <div style={{ marginTop: 10, display: "flex", gap: 8, alignItems: "center", color: C.green, fontWeight: 600, fontSize: 14 }}><CheckCircle2 size={18} /> Ningún estupefaciente requiere pedido en los próximos 15 días.</div>
         ) : (<>
@@ -3658,13 +3658,13 @@ function ConfiguracionView({ config, onSave, cnCatalogo, meds, onSaveCn, onSaveN
    7) PREVISIÓN (F7)
    Estima cuándo pedir cada estupefaciente cruzando: stock histórico (pestaña
    Inventarios, campo `real`), pedidos en curso (Pedidos, estado Pendiente),
-   consumo medio semanal (pestaña Consumos + export .xlsx) y umbrales del
-   catálogo (max = laboratorio, min = COFARTE). Reutiliza catálogo y helpers del
+   gasto semanal (calculado SOLO con el Histórico del SADE) y umbrales de
+   Configuración (max = laboratorio, min = COFARTE). Reutiliza catálogo y helpers del
    archivo (medByV, ALL_MEDS, extraerCodigoV, estadoPedido, todayISO, C, Card,
    Badge, Field, GroupFilter3). Sin datos de paciente. El CN no aparece aquí.
 =========================================================================== */
 const DIA = 86400000;
-const CONSUMO_CADUCA = 45;        // un consumo con más de 45 días se marca desactualizado
+const CONSUMO_CADUCA = 45;        // un Histórico con más de 45 días se marca desactualizado
 
 const hoy0 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
 const fmtCorta = (d) => `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
@@ -3692,18 +3692,12 @@ function pedidosEnCurso(codigoV, pedidos) {
     }));
 }
 
-// Consumo semanal válido (>0) guardado para un Código V, o null. Tolera coma decimal.
-function mediaConsumoValida(consumosArr, codigoV) {
-  const c = (consumosArr || []).find((x) => x.codigoV === codigoV);
-  if (!c) return null;
-  const v = Number(String(c.media ?? "").replace(",", "."));
-  return isFinite(v) && v > 0 ? v : null;
-}
+// Gasto semanal (>0) de un Código V según el último Histórico de 4 semanas o más, o null.
+const gastoDe = (codigoV, fotos) => { const g = gastoCalculado(codigoV, fotos); return g && g.semanal > 0 ? g.semanal : null; };
 
 // MOTOR — cruza stock, consumo, umbrales y pedidos. El stock de hoy se ESTIMA (ver
 // prevision/stockEstimado.js): último recuento + variación del SADE − consumo + recibido.
 // Solo afecta a Previsión; el aviso del inventario semanal sigue mirando el recuento.
-const numConsumo = (v) => { const n = Number(String(v ?? "").replace(",", ".")); return isFinite(n) && n > 0 ? n : null; };
 const nf1 = (n) => Number(n).toLocaleString("es-ES", { maximumFractionDigits: 1 });
 const conSigno = (n) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(Math.round(n)).toLocaleString("es-ES")}`;
 
@@ -4043,24 +4037,16 @@ function FilaPrevision({ p, onClick }) {
   );
 }
 
-const TIPO_INFORME = { historico: "Histórico de movimientos", consumo: "Consumo medio", libro: "Libro de estupefacientes" };
+const TIPO_INFORME = { historico: "Histórico de movimientos", libro: "Libro de estupefacientes" };
 const avisoAmbar = { background: C.yellowBg, color: "#854d0e", borderRadius: 10, padding: "9px 12px", fontSize: 13, display: "flex", gap: 8, alignItems: "flex-start", marginTop: 12 };
 function AvisoAmbar({ children }) { return <div style={avisoAmbar}><AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} /><span>{children}</span></div>; }
 const rango = (a, b) => `${fmtDiaMes(a)} a ${fmtDiaMes(b)}`;
-const pctTxt = (d) => { const n = Math.round(d * 100); return n === 0 ? "igual" : `${n > 0 ? "+" : "−"}${Math.abs(n)} %`; };
-
-function Contraste({ media, calculado }) {
-  if (calculado == null) return <span style={{ color: C.muted }}>—</span>;
-  const c = contrastar(media, calculado);
-  return <span>{nf1(calculado)}{c && <span style={{ marginLeft: 7, fontSize: 12, fontWeight: c.avisa ? 600 : 400, color: c.avisa ? C.yellow : C.muted }}>{pctTxt(c.desvio)}</span>}</span>;
-}
-
 // Un informe ya leído, pendiente de confirmar
-function InformeLeido({ inf, mediaDe, onGuardar, onDescartar }) {
+function InformeLeido({ inf, onGuardar, onDescartar }) {
   const [ocupado, setOcupado] = useState(false);
   const cat = inf.tipo === "libro" ? [] : inf.datos.meds.filter((m) => medByV[m.codigoV]);
   const fuera = inf.tipo === "libro" ? [] : inf.datos.meds.filter((m) => !medByV[m.codigoV]);
-  const guardable = inf.tipo === "consumo" ? cat.length > 0 : inf.tipo === "historico" && cat.some((m) => m.stock != null);
+  const guardable = inf.tipo === "historico" && cat.some((m) => m.stock != null);
   const d = inf.datos;
   return (
     <Card className="ef-in" style={{ marginBottom: 16, padding: 0, overflow: "hidden" }}>
@@ -4071,13 +4057,12 @@ function InformeLeido({ inf, mediaDe, onGuardar, onDescartar }) {
           <div style={{ fontSize: 13, color: C.sub, marginTop: 2, overflowWrap: "anywhere" }}>
             {inf.archivo.name}
             {inf.tipo === "historico" && d.meds.length > 0 && ` · ${d.movimientos} movimientos · del ${rango(d.desde, d.hasta)}`}
-            {inf.tipo === "consumo" && ` · ${cat.length} medicamentos del catálogo`}
           </div>
         </div>
         {inf.guardado ? <Badge level="ok">Guardado</Badge> : (<>
           <button style={btnGhost} onClick={onDescartar}>Descartar</button>
           {inf.tipo !== "libro" && <button style={{ ...btnPrimary, opacity: guardable && !ocupado ? 1 : 0.5 }} disabled={!guardable || ocupado}
-            onClick={async () => { setOcupado(true); await onGuardar(inf); setOcupado(false); }}><Save size={15} /> {inf.tipo === "consumo" ? "Guardar consumos" : "Guardar stock del SADE"}</button>}
+            onClick={async () => { setOcupado(true); await onGuardar(inf); setOcupado(false); }}><Save size={15} /> Guardar informe</button>}
         </>)}
       </div>
       {inf.tipo === "libro" && <div style={{ padding: "0 20px 20px", fontSize: 13, color: C.sub }}>El Libro solo se usa en el Detector, junto con el Histórico. No cambia la previsión ni se guarda.</div>}
@@ -4086,32 +4071,23 @@ function InformeLeido({ inf, mediaDe, onGuardar, onDescartar }) {
           {!d.meds.length && <AvisoAmbar>No he podido leer ningún movimiento con Código V y fecha.</AvisoAmbar>}
           {d.conPaciente && <AvisoAmbar>El archivo trae una columna de paciente. No la he leído ni se guarda, pero conviene exportarlo sin ella.</AvisoAmbar>}
           {d.excluidas > 0 && <AvisoAmbar>{d.excluidas} filas excluidas por un posible nombre de paciente en la nota. Los medicamentos afectados no se actualizan con este informe.</AvisoAmbar>}
-          {d.meds.length > 0 && d.dias < DIAS_MIN_CONSUMO && <AvisoAmbar>Cubre {d.dias} días. Sirve para el stock, pero para comprobar el consumo hacen falta al menos 4 semanas.</AvisoAmbar>}
+          {d.meds.length > 0 && d.dias < DIAS_MIN_CONSUMO && <AvisoAmbar>Cubre {d.dias} días. Sirve para el stock, pero para calcular el consumo hacen falta al menos 4 semanas. Se mantiene el anterior.</AvisoAmbar>}
           {d.sinDatos > 0 && <AvisoAmbar>{d.sinDatos} filas sin Código V o sin fecha, no se han usado.</AvisoAmbar>}
         </div>
       )}
       {inf.tipo !== "libro" && cat.length > 0 && (
         <div style={{ overflow: "auto", maxHeight: 420, borderTop: `1px solid ${C.border}` }}>
           <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 620 }}>
-            <thead><tr>{(inf.tipo === "consumo" ? ["Medicamento", "Código V", "Consumo semanal", "Antes"] : ["Medicamento", "Stock en el SADE", "Último movimiento", "Gasto semanal calculado", "Consumo medio SADE"]).map((t) => <th key={t} style={th}>{t}</th>)}</tr></thead>
-            <tbody>{cat.map((m) => {
-              const media = mediaDe(m.codigoV);
-              return (
+            <thead><tr>{["Medicamento", "Stock en el SADE", "Último movimiento", "Consumo semanal", "Consumo anterior"].map((t) => <th key={t} style={th}>{t}</th>)}</tr></thead>
+            <tbody>{cat.map((m) => (
                 <tr key={m.codigoV} className="ef-row">
                   <td style={{ ...td, minWidth: 220 }}>{medByV[m.codigoV].nombre}</td>
-                  {inf.tipo === "consumo" ? (<>
-                    <td style={{ ...td, fontFamily: FONT_MONO, fontSize: 12 }}>{m.codigoV}</td>
-                    <td style={{ ...td, fontWeight: 600 }}>{nf1(m.media)}</td>
-                    <td style={{ ...td, color: C.sub }}>{inf.antes[m.codigoV] != null ? nf1(inf.antes[m.codigoV]) : "—"}</td>
-                  </>) : (<>
                     <td style={{ ...td, fontWeight: 600 }}>{m.incompleto ? "excluido" : m.stock ?? "—"}</td>
                     <td style={{ ...td, color: C.sub }}>{m.fechaMov ? fmtDiaMes(m.fechaMov) : "—"}</td>
-                    <td style={td}><Contraste media={media} calculado={m.consumoSemanal} /></td>
-                    <td style={{ ...td, color: C.sub }}>{media != null ? nf1(media) : "—"}</td>
-                  </>)}
+                    <td style={{ ...td, fontWeight: 600 }}>{m.consumoSemanal != null ? nf1(m.consumoSemanal) : "—"}</td>
+                    <td style={{ ...td, color: C.sub }}>{inf.antes[m.codigoV] != null ? nf1(inf.antes[m.codigoV]) : "—"}</td>
                 </tr>
-              );
-            })}</tbody>
+            ))}</tbody>
           </table>
         </div>
       )}
@@ -4120,7 +4096,7 @@ function InformeLeido({ inf, mediaDe, onGuardar, onDescartar }) {
   );
 }
 
-function AportarInformes({ fotos, consumosGuardados, mediaDe, onGuardarFotos, onGuardarConsumos, onIrADetector }) {
+function AportarInformes({ fotos, onGuardarFotos, onIrADetector }) {
   const [informes, setInformes] = useState([]);
   const [errores, setErrores] = useState([]);
   const [leyendo, setLeyendo] = useState(false);
@@ -4135,9 +4111,10 @@ function AportarInformes({ fotos, consumosGuardados, mediaDe, onGuardarFotos, on
     for (const archivo of lista) {
       try {
         const r = reconocerInforme(await leerHojasExcel(archivo));
-        if (!r) { fallos.push(`${archivo.name}: no reconozco este informe. Acepto Histórico, Consumo medio y Libro.`); continue; }
-        const datos = r.tipo === "historico" ? leerHistorico(r) : r.tipo === "consumo" ? { meds: leerConsumo(r) } : null;
-        const antes = Object.fromEntries((consumosGuardados || []).map((c) => [c.codigoV, numConsumo(c.media)]));
+        if (!r) { fallos.push(`${archivo.name}: no reconozco este informe. Acepto el Histórico y el Libro.`); continue; }
+        if (r.tipo === "consumo") { fallos.push(`${archivo.name}: el informe de consumo medio ya no se usa, porque no cuenta las dispensaciones grandes. El consumo se calcula con el Histórico.`); continue; }
+        const datos = r.tipo === "historico" ? leerHistorico(r) : null;
+        const antes = Object.fromEntries(ALL_MEDS.map((m) => [m.codigoV, gastoDe(m.codigoV, fotos)]));
         nuevos.push({ id: uid(), tipo: r.tipo, archivo, datos, antes });
       } catch (e) { fallos.push(`${archivo.name}: no se pudo leer (${e.message}).`); }
     }
@@ -4147,14 +4124,7 @@ function AportarInformes({ fotos, consumosGuardados, mediaDe, onGuardarFotos, on
   };
 
   const guardar = async (inf) => {
-    if (inf.tipo === "historico") {
-      await onGuardarFotos(fotosDesdeHistorico(inf.datos, new Set(ALL_MEDS.map((m) => m.codigoV)), todayISO()));
-    } else {
-      const filas = new Map((consumosGuardados || []).map((c) => [c.codigoV, { codigoV: c.codigoV, media: c.media, origen: c.origen || "manual", fechaCarga: c.fechaCarga || todayISO() }]));
-      inf.datos.meds.filter((m) => medByV[m.codigoV] && (m.media > 0 || filas.has(m.codigoV)))
-        .forEach((m) => filas.set(m.codigoV, { codigoV: m.codigoV, media: Number(m.media.toFixed(1)), origen: "archivo", fechaCarga: todayISO() }));
-      await onGuardarConsumos([...filas.values()]);
-    }
+    await onGuardarFotos(fotosDesdeHistorico(inf.datos, new Set(ALL_MEDS.map((m) => m.codigoV)), todayISO()));
     setInformes((prev) => prev.map((x) => x.id === inf.id ? { ...x, guardado: true } : x));
   };
 
@@ -4164,7 +4134,6 @@ function AportarInformes({ fotos, consumosGuardados, mediaDe, onGuardarFotos, on
     (fotos || []).forEach((f) => { const k = `${f.desde}|${f.fecha}`; if (!g.has(k)) g.set(k, { k, desde: f.desde, hasta: f.fecha, carga: f.fechaCarga, n: new Set() }); g.get(k).n.add(f.codigoV); });
     return [...g.values()].sort((a, b) => String(b.hasta).localeCompare(String(a.hasta)));
   }, [fotos]);
-  const cargaConsumo = ultimaCargaConsumo(consumosGuardados);
 
   return (
     <div>
@@ -4187,13 +4156,12 @@ function AportarInformes({ fotos, consumosGuardados, mediaDe, onGuardarFotos, on
           <button style={btnGhost} onClick={() => onIrADetector({ historico: hist && hist.archivo, libro: lib && lib.archivo })}>Abrir en el Detector <ArrowRight size={14} /></button>
         </Card>
       )}
-      {informes.map((inf) => <InformeLeido key={inf.id} inf={inf} mediaDe={mediaDe} onGuardar={guardar} onDescartar={() => setInformes((p) => p.filter((x) => x.id !== inf.id))} />)}
+      {informes.map((inf) => <InformeLeido key={inf.id} inf={inf} onGuardar={guardar} onDescartar={() => setInformes((p) => p.filter((x) => x.id !== inf.id))} />)}
 
       <Card style={{ padding: 0, overflow: "hidden" }}>
         <div style={{ padding: "16px 20px", fontWeight: 600, color: C.text }}>Qué hace cada informe</div>
         {[
-          ["Histórico de movimientos", "Stock según el SADE y comprobación del consumo. Mejor si cubre 4 semanas o más.", aportados.length ? `Datos hasta el ${fmtDiaMes(aportados[0].hasta)}` : "Sin aportar"],
-          ["Consumo medio", "La cifra de consumo que usa la previsión.", cargaConsumo ? `Cargado el ${fmtDiaMes(cargaConsumo)}` : "Sin aportar"],
+          ["Histórico de movimientos", "Stock según el SADE y consumo de cada medicamento. Tiene que cubrir 4 semanas o más.", aportados.length ? `Datos hasta el ${fmtDiaMes(aportados[0].hasta)}` : "Sin aportar"],
           ["Libro de estupefacientes", "Solo para el Detector, junto con el Histórico.", "No se guarda"],
         ].map(([t, desc, est]) => (
           <div key={t} style={{ display: "flex", gap: "4px 16px", flexWrap: "wrap", padding: "12px 20px", borderTop: `1px solid ${C.border}`, fontSize: 13 }}>
@@ -4218,7 +4186,6 @@ function AportarInformes({ fotos, consumosGuardados, mediaDe, onGuardarFotos, on
     </div>
   );
 }
-const ultimaCargaConsumo = (cs) => (cs || []).filter((c) => numConsumo(c.media) != null).map((c) => c.fechaCarga).filter(Boolean).sort().pop() || null;
 
 // Cuenta que lleva al stock de hoy, línea a línea
 function CuentaStock({ p }) {
@@ -4250,35 +4217,22 @@ function CuentaStock({ p }) {
   );
 }
 
-function Prevision({ meds, inventarios = [], pedidos = [], consumosGuardados = [], fotos = [], onGuardarConsumos, onGuardarFotos, onIrADetector }) {
+function Prevision({ meds, inventarios = [], pedidos = [], fotos = [], onGuardarFotos, onIrADetector }) {
   const [pestana, setPestana] = useState("prevision");
-  const [ediciones, setEdiciones] = useState({}); // consumos escritos a mano, sin guardar
   const [grupo, setGrupo] = useState("TODOS");
   const [detalle, setDetalle] = useState(null);
   const [stockManual, setStockManual] = useState({});
-  const [guardando, setGuardando] = useState(false);
   const estrecho = useIsMobile(620);
 
-  const guardados = useMemo(() => Object.fromEntries((consumosGuardados || []).map((c) => [c.codigoV, c])), [consumosGuardados]);
-  const consumoDe = (cv) => numConsumo(ediciones[cv] ?? guardados[cv]?.media);
+  const gastos = useMemo(() => Object.fromEntries(meds.map((m) => [m.codigoV, gastoDe(m.codigoV, fotos)])), [meds, fotos]);
   const enGrupo = (m) => grupo === "TODOS" || m.grupo === grupo;
-  const sinConsumo = meds.filter((m) => consumoDe(m.codigoV) == null);
+  const sinGasto = meds.filter((m) => gastos[m.codigoV] == null);
 
   const previsiones = useMemo(() => meds
-    .filter((m) => consumoDe(m.codigoV) != null)
-    .map((m) => preverMedicamento(m, consumoDe(m.codigoV), { inventarios, pedidos, fotos, stockOverride: stockManual[m.codigoV] }))
+    .filter((m) => gastos[m.codigoV] != null)
+    .map((m) => preverMedicamento(m, gastos[m.codigoV], { inventarios, pedidos, fotos, stockOverride: stockManual[m.codigoV] }))
     .sort((a, b) => (a.dLab ?? 9999) - (b.dLab ?? 9999) || (a.dCof ?? 9999) - (b.dCof ?? 9999)),
-  [meds, guardados, ediciones, stockManual, inventarios, pedidos, fotos]); // eslint-disable-line
-
-  const guardarManual = async () => {
-    setGuardando(true);
-    const filas = meds.filter((m) => consumoDe(m.codigoV) != null || (guardados[m.codigoV] && ediciones[m.codigoV] != null)).map((m) => {
-      const cv = m.codigoV, tocado = ediciones[cv] != null;
-      return { codigoV: cv, media: consumoDe(cv) ?? 0, origen: tocado ? "manual" : guardados[cv].origen || "manual", fechaCarga: tocado ? todayISO() : guardados[cv].fechaCarga || todayISO() };
-    });
-    await onGuardarConsumos(filas);
-    setEdiciones({}); setGuardando(false);
-  };
+  [meds, gastos, stockManual, inventarios, pedidos, fotos]);
 
   const det = detalle ? previsiones.find((p) => p.med.codigoV === detalle) : null;
   // Al abrir un medicamento se empieza por arriba; al volver, se recupera la posición de la lista
@@ -4288,13 +4242,13 @@ function Prevision({ meds, inventarios = [], pedidos = [], consumosGuardados = [
   useLayoutEffect(() => { const m = contenedor(); if (m) m.scrollTop = detalle ? 0 : scrollLista.current; }, [detalle]);
   const ultRecuento = (inventarios || []).filter((r) => tieneValor(r.real)).map((r) => r.fecha).filter(Boolean).sort().pop();
   const ultFoto = (fotos || []).map((f) => f.fecha).filter(Boolean).sort().pop();
-  const cargaConsumo = ultimaCargaConsumo(consumosGuardados);
-  const viejo = cargaConsumo && diasDesde(cargaConsumo) > CONSUMO_CADUCA;
+  // Hasta cuándo llega el Histórico con el que se calcula el gasto
+  const ultGasto = (fotos || []).filter((f) => tieneValor(f.consumoSemanal)).map((f) => f.fecha).filter(Boolean).sort().pop();
+  const viejo = ultGasto && diasDesde(ultGasto) > CONSUMO_CADUCA;
 
   /* DETALLE DE UN MEDICAMENTO */
   if (det) {
     const calc = gastoCalculado(det.med.codigoV, fotos);
-    const c = calc && contrastar(det.consumoSemanal, calc.semanal);
     return (
       <div className="ef-in">
         <button style={{ ...btnGhost, marginBottom: 16 }} onClick={() => setDetalle(null)}><ArrowLeft size={15} /> Volver a la previsión</button>
@@ -4317,11 +4271,9 @@ function Prevision({ meds, inventarios = [], pedidos = [], consumosGuardados = [
           <CuentaStock p={det} />
           <Card>
             <div style={{ fontWeight: 600, color: C.text, marginBottom: 10 }}>Consumo semanal</div>
-            <div style={{ fontSize: 13, color: C.sub, display: "grid", gap: 8 }}>
-              <span>En uso: <b style={{ color: C.text, fontWeight: 600 }}>{nf1(det.consumoSemanal)}</b>{guardados[det.med.codigoV]?.fechaCarga && `, del ${fmtDiaMes(guardados[det.med.codigoV].fechaCarga)}`}</span>
-              <span>{calc ? <>Según el Histórico: <b style={{ color: C.text, fontWeight: 600 }}>{nf1(calc.semanal)}</b> ({rango(calc.desde, calc.hasta)})</> : "Aporta un Histórico de 4 semanas o más para comprobarlo."}</span>
-            </div>
-            {c && c.avisa && <AvisoAmbar>Se diferencian un {pctTxt(c.desvio).replace(/^[+−]/, "")}. La previsión sigue usando la cifra en uso.</AvisoAmbar>}
+            <div style={{ fontSize: 20, fontWeight: 600, color: C.text, fontVariantNumeric: "tabular-nums" }}>{nf1(det.consumoSemanal)} <span style={{ fontSize: 13, fontWeight: 400, color: C.sub }}>uds a la semana</span></div>
+            <div style={{ fontSize: 13, color: C.sub, marginTop: 6 }}>Calculado con el Histórico del {rango(calc.desde, calc.hasta)}: todo lo que salió del SADE menos las devoluciones.</div>
+            {diasDesde(calc.hasta) > CONSUMO_CADUCA && <AvisoAmbar>Ese Histórico tiene más de {CONSUMO_CADUCA} días. Aporta uno más reciente.</AvisoAmbar>}
           </Card>
           <Card>
             <label htmlFor="stock-manual" style={{ fontWeight: 600, color: C.text, display: "block", marginBottom: 10 }}>Probar con otro stock</label>
@@ -4337,25 +4289,24 @@ function Prevision({ meds, inventarios = [], pedidos = [], consumosGuardados = [
 
   const secciones = [["crit", "Pedir ya"], ["warn", `Pedir en menos de ${UMBRAL_AMARILLO} días`], ["ok", "Sin urgencia"], ["pedido", "Con pedido en camino"], ["none", "No se puede calcular"]]
     .map(([u, t]) => [u, t, previsiones.filter((p) => p.urgencia === u && enGrupo(p.med))]).filter(([, , l]) => l.length);
-  const hayEdiciones = Object.keys(ediciones).length > 0;
 
   return (
     <div>
       <SectionTitle title="Previsión de pedidos" desc="Cuándo pedir cada estupefaciente, con el stock estimado a día de hoy."
-        right={<Segmentado value={pestana} onChange={setPestana} opts={[["prevision", "Previsión", <TrendingDown size={15} key="p" />], ["informes", estrecho ? "Informes" : "Aportar informes", <Upload size={15} key="i" />], ["consumos", "Consumos", <ListChecks size={15} key="c" />]]} />} />
+        right={<Segmentado value={pestana} onChange={setPestana} opts={[["prevision", "Previsión", <TrendingDown size={15} key="p" />], ["informes", estrecho ? "Informes" : "Aportar informes", <Upload size={15} key="i" />], ["gasto", "Consumos", <ListChecks size={15} key="c" />]]} />} />
 
-      {pestana === "informes" && <AportarInformes fotos={fotos} consumosGuardados={consumosGuardados} mediaDe={consumoDe} onGuardarFotos={onGuardarFotos} onGuardarConsumos={onGuardarConsumos} onIrADetector={onIrADetector} />}
+      {pestana === "informes" && <AportarInformes fotos={fotos} onGuardarFotos={onGuardarFotos} onIrADetector={onIrADetector} />}
 
       {pestana === "prevision" && (<div className="ef-in" key="p">
         <div style={{ display: "flex", gap: "10px 20px", alignItems: "center", flexWrap: "wrap", marginBottom: 20, fontSize: 13, color: C.sub }}>
           <GroupFilter3 value={grupo} onChange={setGrupo} />
           <div className="ef-prev-fresco">
-            {[["Último recuento", ultRecuento], ["Informe del SADE", ultFoto], ["Consumo medio", cargaConsumo, viejo]].map(([t, f, mal]) => (
+            {[["Último recuento", ultRecuento], ["Informe del SADE", ultFoto], ["Consumo calculado", ultGasto, viejo]].map(([t, f, mal]) => (
               <span key={t}><small>{t}</small><b style={{ color: mal ? AMBAR_TXT : undefined }}>{f ? fmtDiaMes(f) : "ninguno"}{mal ? ", desactualizado" : ""}</b></span>
             ))}
           </div>
         </div>
-        {!previsiones.length && <Card><Empty icon={<TrendingDown size={26} />} text="No hay ningún consumo registrado. Aporta el informe de consumo medio del SADE para calcular la previsión." /><div style={{ textAlign: "center" }}><button style={btnPrimary} onClick={() => setPestana("informes")}><Upload size={15} /> Aportar informes</button></div></Card>}
+        {!previsiones.length && <Card><Empty icon={<TrendingDown size={26} />} text="Para calcular la previsión hace falta un Histórico de movimientos del SADE que cubra 4 semanas o más." /><div style={{ textAlign: "center" }}><button style={btnPrimary} onClick={() => setPestana("informes")}><Upload size={15} /> Aportar informes</button></div></Card>}
         {secciones.map(([u, titulo, lista]) => (
           <section key={u} style={{ marginBottom: 24 }}>
             <h3 style={{ display: "flex", gap: 8, alignItems: "center", margin: "0 0 10px", fontSize: 15, fontWeight: 600, color: C.text }}>
@@ -4365,29 +4316,27 @@ function Prevision({ meds, inventarios = [], pedidos = [], consumosGuardados = [
           </section>
         ))}
         {previsiones.length > 0 && <div style={{ fontSize: 12, color: C.sub }}>La línea es el stock previsto: verde sobre el máximo, ámbar por debajo del máximo (laboratorio) y roja por debajo del mínimo (COFARTE).
-          {sinConsumo.length > 0 && <> {sinConsumo.length} medicamentos sin consumo quedan fuera. <button onClick={() => setPestana("consumos")} style={{ background: "none", border: "none", padding: 0, color: C.accent, cursor: "pointer", fontSize: 12, textDecoration: "underline" }}>Añadir consumos</button></>}
+          {sinGasto.length > 0 && <> {sinGasto.length} medicamentos sin consumo en el Histórico quedan fuera. <button onClick={() => setPestana("gasto")} style={{ background: "none", border: "none", padding: 0, color: C.accent, cursor: "pointer", fontSize: 12, textDecoration: "underline" }}>Ver cuáles</button></>}
         </div>}
       </div>)}
 
-      {pestana === "consumos" && (<div className="ef-in" key="c">
+      {pestana === "gasto" && (<div className="ef-in" key="c">
         <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", marginBottom: 16 }}>
           <GroupFilter3 value={grupo} onChange={setGrupo} />
-          <span style={{ fontSize: 13, color: C.sub, flex: 1, minWidth: 220 }}>Manda la cifra en uso. El Histórico solo la comprueba y avisa si se diferencian más de un {DESVIO_CONSUMO * 100}&nbsp;%.</span>
-          <button style={{ ...btnPrimary, opacity: hayEdiciones && !guardando ? 1 : 0.5 }} disabled={!hayEdiciones || guardando} onClick={guardarManual}><Save size={15} /> Guardar cambios</button>
+          <span style={{ fontSize: 13, color: C.sub, flex: 1, minWidth: 220 }}>Todo lo que sale del SADE menos las devoluciones, según el último Histórico de 4 semanas o más.</span>
         </div>
         <Card style={{ padding: 0, overflow: "hidden" }}><div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 760 }}>
-            <thead><tr>{["Medicamento", "Código V", "Consumo semanal en uso", "Según el Histórico", "Actualizado"].map((t) => <th key={t} style={th}>{t}</th>)}</tr></thead>
+          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 640 }}>
+            <thead><tr>{["Medicamento", "Código V", "Consumo semanal", "Al día", "Histórico usado"].map((t) => <th key={t} style={th}>{t}</th>)}</tr></thead>
             <tbody>{meds.filter(enGrupo).map((m) => {
-              const cv = m.codigoV, calc = gastoCalculado(cv, fotos), f = guardados[cv]?.fechaCarga, d = f ? diasDesde(f) : null;
+              const g = gastoCalculado(m.codigoV, fotos);
               return (
-                <tr key={cv} className="ef-row">
+                <tr key={m.codigoV} className="ef-row">
                   <td style={{ ...td, minWidth: 240 }}>{m.nombre}</td>
-                  <td style={{ ...td, fontFamily: FONT_MONO, fontSize: 12 }}>{cv}</td>
-                  <td style={td}><input aria-label={`Consumo semanal de ${m.nombre}`} value={ediciones[cv] ?? (numConsumo(guardados[cv]?.media) != null ? String(guardados[cv].media).replace(".", ",") : "")} placeholder="—" inputMode="decimal"
-                    onChange={(e) => setEdiciones({ ...ediciones, [cv]: e.target.value.replace(/[^\d.,]/g, "") })} style={{ ...miniInput, width: 92, borderColor: ediciones[cv] != null ? C.accent : C.border }} /></td>
-                  <td style={td}><Contraste media={consumoDe(cv)} calculado={calc ? calc.semanal : null} /></td>
-                  <td style={{ ...td, fontSize: 12, color: C.sub }}>{ediciones[cv] != null ? "sin guardar" : f ? <>{fmtLarga(parseFechaISO(f))}{d > CONSUMO_CADUCA && <span style={{ color: C.yellow, fontWeight: 600 }}> · hace {d} días</span>}</> : "—"}</td>
+                  <td style={{ ...td, fontFamily: FONT_MONO, fontSize: 12 }}>{m.codigoV}</td>
+                  <td style={{ ...td, fontWeight: 600 }}>{g ? nf1(g.semanal) : "—"}</td>
+                  <td style={td}>{g ? nf1(g.semanal / 7) : "—"}</td>
+                  <td style={{ ...td, fontSize: 12, color: C.sub }}>{g ? <>{rango(g.desde, g.hasta)}{diasDesde(g.hasta) > CONSUMO_CADUCA && <span style={{ color: AMBAR_TXT, fontWeight: 600 }}> · hace {diasDesde(g.hasta)} días</span>}</> : "Sin datos"}</td>
                 </tr>
               );
             })}</tbody>
@@ -4464,7 +4413,6 @@ export default function App() {
   const [pedidos, setPedidos] = useState(() => lsGet(LS.data("Pedidos"), []));
   const [caducados, setCaducados] = useState(() => lsGet(LS.data("Caducados"), []));
   const [incidencias, setIncidencias] = useState(() => lsGet(LS.data("Incidencias"), []));
-  const [consumos, setConsumos] = useState(() => lsGet(LS.data("Consumos"), [])); // Previsión (F7)
   const [fotosSade, setFotosSade] = useState(() => lsGet(LS.data("StockSade"), [])); // stock del SADE, aparte de los inventarios
   const [archivosDetector, setArchivosDetector] = useState(null); // informes que pasan de Previsión al Detector
   const [meds, setMeds] = useState(() => lsGet(LS.data("Catalogo"), ALL_MEDS));
@@ -4483,16 +4431,17 @@ export default function App() {
   const medByV = useMemo(() => Object.fromEntries(meds.map((m) => [m.codigoV, m])), [meds]);
   const cnMap = useMemo(() => Object.fromEntries(cnCatalogo.map((e) => [String(e.cn), e])), [cnCatalogo]);
 
-  // Previsión (F7): los avisos «hay que pedir» se calculan al cargar, con los consumos
-  // guardados + inventarios + pedidos ya en memoria, para que Inicio los muestre sin abrir
+  // Previsión (F7): los avisos «hay que pedir» se calculan al cargar, con el gasto
+  // del Histórico + inventarios + pedidos ya en memoria, para que Inicio los muestre sin abrir
   // la pestaña. Máximos y mínimos, los de Configuración, igual que en Previsión.
   const medsPrevision = useMemo(() => conUmbrales(ALL_MEDS, meds), [meds]);
   const avisosPrevision = useMemo(() => {
     const previsiones = medsPrevision
-      .map((m) => { const media = mediaConsumoValida(consumos, m.codigoV); return media != null ? preverMedicamento(m, media, { inventarios, pedidos, fotos: fotosSade }) : null; })
+      .map((m) => { const gasto = gastoDe(m.codigoV, fotosSade); return gasto != null ? preverMedicamento(m, gasto, { inventarios, pedidos, fotos: fotosSade }) : null; })
       .filter(Boolean);
     return construirAvisos(previsiones);
-  }, [medsPrevision, consumos, inventarios, pedidos, fotosSade]);
+  }, [medsPrevision, inventarios, pedidos, fotosSade]);
+  const hayGasto = useMemo(() => ALL_MEDS.some((m) => gastoDe(m.codigoV, fotosSade) != null), [fotosSade]);
 
   const notify = (msg, tone = "ok") => { setToast({ msg, tone }); setTimeout(() => setToast(null), 3200); };
 
@@ -4501,7 +4450,6 @@ export default function App() {
   useEffect(() => { lsSet(LS.data("Pedidos"), pedidos); }, [pedidos]);
   useEffect(() => { lsSet(LS.data("Caducados"), caducados); }, [caducados]);
   useEffect(() => { lsSet(LS.data("Incidencias"), incidencias); }, [incidencias]);
-  useEffect(() => { lsSet(LS.data("Consumos"), consumos); }, [consumos]);
   useEffect(() => { lsSet(LS.data("StockSade"), fotosSade); }, [fotosSade]);
   useEffect(() => { lsSet(LS.data("Catalogo"), meds); }, [meds]);
   useEffect(() => { lsSet(LS.data("Alertas"), alertas); }, [alertas]);
@@ -4520,7 +4468,7 @@ export default function App() {
   const cargar = async ({ silencioso = false } = {}) => {
     if (DEMO) {
       const d = (await import("./prevision/demo.js")).datosDemo(ALL_MEDS);
-      setInventarios(d.inventarios); setPedidos(d.pedidos); setConsumos(d.consumos); setFotosSade(d.fotos);
+      setInventarios(d.inventarios); setPedidos(d.pedidos); setFotosSade(d.fotos);
       setMeds(ALL_MEDS); setAlertas([]); setIncidencias([]); setCaducados([]);
       return;
     }
@@ -4556,10 +4504,6 @@ export default function App() {
         const ale = await api.list("Alertas");
         if (ale && ale.rows) setAlertas(ale.rows);
       } catch (e3) { /* backend sin hoja Alertas: se mantienen las locales */ }
-      try {
-        const con = await api.list("Consumos");
-        if (con && con.rows) setConsumos(con.rows);
-      } catch (e4) { /* backend sin hoja Consumos (aún sin desplegar): se mantienen los locales */ }
       try {
         const st = await api.list("StockSade");
         if (st && st.rows) setFotosSade(st.rows);
@@ -4850,31 +4794,13 @@ export default function App() {
   const crearIncidencia = async (i) => { setIncidencias((prev) => [i, ...prev]); await enqueue({ action: "append", sheet: "Incidencias", row: i }); notify("Incidencia registrada" + pendSuffix()); };
   const actualizarIncidencia = async (i) => { setIncidencias((prev) => prev.map((x) => x.id === i.id ? i : x)); await enqueue({ action: "update", sheet: "Incidencias", id: i.id, row: i }); notify("Incidencia actualizada" + pendSuffix()); };
 
-  // Previsión (F7): guarda un valor de consumo por Código V (estado actual, no histórico).
-  // Upsert: si ya existe fila para ese codigoV se actualiza, si no se añade. Un valor por CV.
-  const guardarConsumos = async (filas) => {
-    const anteriores = consumos;
-    const next = (filas || []).map((f) => {
-      const existente = anteriores.find((c) => c.codigoV === f.codigoV);
-      return { id: existente ? existente.id : uid(), codigoV: f.codigoV, media: f.media, origen: f.origen, fechaCarga: f.fechaCarga };
-    });
-    setConsumos(next);
-    for (const row of next) {
-      const existia = anteriores.some((c) => c.codigoV === row.codigoV);
-      await enqueue(existia ? { action: "update", sheet: "Consumos", id: row.id, row } : { action: "append", sheet: "Consumos", row });
-    }
-    notify("Consumos guardados" + pendSuffix());
-  };
-
-  // Fotos de stock del SADE: se acumulan (historial). El id sale del contenido del informe,
-  // así que repetir el mismo no duplica nada.
   const guardarFotosSade = async (filas) => {
     const ya = new Set(fotosSade.map((f) => f.id));
     const nuevas = filas.filter((f) => !ya.has(f.id));
     if (!nuevas.length) { notify("Este informe ya estaba guardado"); return; }
     setFotosSade((prev) => [...prev, ...nuevas]);
     await enqueue({ action: "appendMany", sheet: "StockSade", rows: nuevas });
-    notify(`Stock del SADE guardado: ${nuevas.length} medicamentos` + pendSuffix());
+    notify(`Histórico guardado: ${nuevas.length} medicamentos` + pendSuffix());
   };
 
   // Resumen ligero del último análisis del Detector (solo recuento, sin checklist)
@@ -4983,10 +4909,10 @@ export default function App() {
         {/* Cambio de pantalla: la nueva entra al instante con un fundido corto (sin esperar a
             una animación de salida, para que la navegación nunca dependa de un fotograma) */}
         <motion.div key={view} initial={{ opacity: 0, transform: "translateY(8px)" }} animate={{ opacity: 1, transform: "translateY(0px)" }} transition={{ duration: 0.32, ease: EASE }}>
-        {view === "inicio" && <Inicio pedidos={pedidos} inventarios={inventarios} incidencias={incidencias} alertas={alertas} resumenAlertas={resumenAlertas} medByV={medByV} config={config} goTo={setView} avisosPrevision={avisosPrevision} hayConsumos={consumos.length > 0} />}
+        {view === "inicio" && <Inicio pedidos={pedidos} inventarios={inventarios} incidencias={incidencias} alertas={alertas} resumenAlertas={resumenAlertas} medByV={medByV} config={config} goTo={setView} avisosPrevision={avisosPrevision} hayGasto={hayGasto} />}
         {view === "inventario" && <InventarioSemanal onSaved={guardarInventario} avisos={avisosRepo} meds={meds} medByV={medByV} config={config} inventarios={inventarios} inicioFecha={invInicio && invInicio.fecha} inicioGrupo={invInicio && invInicio.grupo} onConsumidoInicio={() => setInvInicio(null)} pedidos={pedidos} onIrAPedidos={() => setView("pedidos")} />}
         {view === "anteriores" && <InventariosAnteriores inventarios={inventarios} config={config} medByV={medByV} pedidos={pedidos} onEdit={guardarEdicionInventario} onCrearIncidencia={crearIncidenciaDesdeDescuadre} onCompletar={completarInventario} onToggleCuadre={marcarCuadre} onIrAPedidos={() => setView("pedidos")} />}
-        {view === "prevision" && <Prevision meds={medsPrevision} inventarios={inventarios} pedidos={pedidos} consumosGuardados={consumos} fotos={fotosSade} onGuardarConsumos={guardarConsumos} onGuardarFotos={guardarFotosSade} onIrADetector={(a) => { setArchivosDetector(a); setView("detector"); }} />}
+        {view === "prevision" && <Prevision meds={medsPrevision} inventarios={inventarios} pedidos={pedidos} fotos={fotosSade} onGuardarFotos={guardarFotosSade} onIrADetector={(a) => { setArchivosDetector(a); setView("detector"); }} />}
         {view === "detector" && <DetectorAlertas onResumen={registrarResumenAlertas} onGuardarCruce={guardarCruce} sheetsConnected={connected} onNombrePaciente={() => notify("⚠️ Posible nombre de paciente detectado y excluido del procesamiento", "crit")} medByV={medByV} archivos={archivosDetector} />}
         {view === "alertas" && <AlertasView alertas={alertas} onEstado={marcarAlerta} onPedir={pedirDesdeAlerta} />}
         {view === "pedidos" && <RegistroPedidos pedidos={pedidos} onCreate={crearPedido} onUpdate={actualizarPedido} meds={meds} cnMap={cnMap} cnCatalogo={cnCatalogo} prefill={pedidoPrefill} clearPrefill={() => setPedidoPrefill(null)} config={config} onSaveConfig={guardarConfig} onLeerRegistro={leerRegistroPedidos} onListPedidos={listarPedidosServidor} onConfirmSync={confirmarSyncPedidos} syncPed={syncPed} onSyncAhora={sincronizarPedidos} onAplicarSheet={aplicarCambioSheet} onMantenerApp={mantenerPedidoApp} />}

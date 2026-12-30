@@ -59,20 +59,6 @@ export function reconocerInforme(hojas) {
   return mejor;
 }
 
-// Informe de consumo medio → [{ codigoV, media, nombre }] (el export repite la primera fila)
-export function leerConsumo({ filas, cabecera }) {
-  const cab = Array.from(filas[cabecera], norm);
-  const cCod = buscar(cab, ["medicamento", "codigo"]), cMedia = buscar(cab, ["media", "semanal"]), cNom = buscar(cab, ["denominaci"]);
-  const vistos = new Map();
-  filas.slice(cabecera + 1).forEach((r) => {
-    const cod = (String((r || [])[cCod] || "").trim().toUpperCase().match(/^[VYT]\d{5}$/) || [])[0];
-    const media = aNumero((r || [])[cMedia]);
-    if (!cod || media == null || media < 0 || vistos.has(cod)) return;
-    vistos.set(cod, { codigoV: cod, media, nombre: cNom >= 0 ? String(r[cNom] || "").trim() : "" });
-  });
-  return [...vistos.values()];
-}
-
 // Signo de un movimiento: primero lo que varió de verdad la Cantidad Final; si no cuadra,
 // la columna «Suma»; y si no, el tipo. −1 = sale del SADE, +1 = entra.
 function signo(mov, previa) {

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { estimarStock, proyectar, conUmbrales, gastoCalculado, contrastar, recuentosDe } from "./stockEstimado.js";
-import { reconocerInforme, leerConsumo, leerHistorico, fotosDesdeHistorico, aFechaSade, aNumero } from "./informesSade.js";
+import { estimarStock, proyectar, conUmbrales, gastoCalculado, recuentosDe } from "./stockEstimado.js";
+import { reconocerInforme, leerHistorico, fotosDesdeHistorico, aFechaSade, aNumero } from "./informesSade.js";
 
 process.env.TZ = "Atlantic/Canary";
 const V = "V00655";
@@ -61,13 +61,11 @@ describe("fechas de pedido", () => {
   });
 });
 
-describe("contraste del consumo", () => {
-  it("usa el informe más reciente con gasto calculado y avisa por encima del 25 %", () => {
+describe("gasto según el Histórico", () => {
+  it("usa el informe más reciente que cubra 4 semanas; uno corto no lo pisa", () => {
     const g = gastoCalculado(V, [foto("2026-12-01", 1, { desde: "2026-11-01", consumoSemanal: 9 }), foto("2026-12-20", 1, { desde: "2026-11-15", consumoSemanal: 13 }), foto("2026-12-21", 1, { desde: "2026-12-20", consumoSemanal: "" })]);
     expect(g.semanal).toBe(13);
-    expect(contrastar(10, 13).avisa).toBe(true);
-    expect(contrastar(10, 12.5).avisa).toBe(false);
-    expect(contrastar(10, null)).toBeNull();
+    expect(gastoCalculado(V, [])).toBeNull();
   });
 });
 
@@ -84,9 +82,9 @@ describe("lectura de informes", () => {
     expect(reconocerInforme([{ nombre: "a", filas: [["Estupefaciente", "Fecha", "Número Vale", "Tipo", "Cantidad", "Cantidad Final"]] }]).tipo).toBe("libro");
     expect(reconocerInforme([{ nombre: "a", filas: [["Cosa", "Otra"]] }])).toBeNull();
   });
-  it("consumo medio: quita repetidos y filas sin código", () => {
-    const inf = reconocerInforme([{ nombre: "a", filas: [["Medicamento Código", "Denominación", "Media Semanal"], [V, "MST", 12.5], ["", "Total", 99], [V, "MST", 12.5]] }]);
-    expect(leerConsumo(inf)).toEqual([{ codigoV: V, media: 12.5, nombre: "MST" }]);
+  it("una dispensación grande cuenta entera en el gasto", () => {
+    const r = leer([mov(serie(2026, 11, 1), "HistoricoDispensacion", "-", 10, 5000), mov(serie(2026, 11, 14), "HistoricoReposicion", "-", 2000, 3000), mov(serie(2026, 11, 28), "HistoricoDispensacion", "-", 10, 2990)]);
+    expect(r.meds[0].consumoSemanal).toBe(505);
   });
   const rows = [
     mov(serie(2026, 11, 1, 9), "HistoricoDispensacion", "-", 10, 90),
