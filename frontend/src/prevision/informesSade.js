@@ -78,13 +78,16 @@ export function leerHistorico({ filas, cabecera }) {
   const col = {
     cod: buscar(cab, ["medicamento", "codigo"]), med: buscar(cab, ["medicamento"], ["codigo"]),
     fecha: buscar(cab, ["fecha"]), tipo: buscar(cab, ["tipo"]), suma: buscar(cab, ["suma"]),
-    cantidad: buscar(cab, ["cantidad"], ["final", "dispensador"]), final: buscar(cab, ["cantidad final"], ["dispensador"]),
+    cantidad: buscar(cab, ["cantidad"], ["final", "dispensador"]),
+    // «Cantidad Final» es lo que queda en esa ubicación (cajón); el total del SADE es la del dispensador
+    final: buscar(cab, ["cantidad final", "dispensador"]),
   };
+  if (col.final < 0) col.final = buscar(cab, ["cantidad final"]);
   if (col.cod < 0) col.cod = buscar(cab, ["codigo"]);
   if (col.tipo < 0) col.tipo = buscar(cab, ["descripci"]);
   const cNotas = cab.map((c, i) => (/nota|observ/.test(c) ? i : -1)).filter((i) => i >= 0);
 
-  const movs = []; const excluidasPorMed = new Set(); let excluidas = 0, sinDatos = 0;
+  const movs = []; const vistos = new Set(); const excluidasPorMed = new Set(); let excluidas = 0, sinDatos = 0;
   filas.slice(cabecera + 1).forEach((r, i) => {
     if (!r || r.every((c) => c === "" || c == null)) return;
     const cod = ((String(r[col.cod] || "").match(RE_CODIGO) || String(r[col.med] || "").match(RE_CODIGO) || [])[1] || "").toUpperCase();
@@ -92,7 +95,12 @@ export function leerHistorico({ filas, cabecera }) {
     const f = aFechaSade(r[col.fecha]);
     const cantidad = aNumero(r[col.cantidad]);
     if (!cod || !f) { sinDatos++; return; }
-    movs.push({ i, codigoV: cod, fecha: f.fecha, tipo: norm(r[col.tipo]), suma: r[col.suma], cantidad: Math.abs(cantidad || 0), final: aNumero(r[col.final]) });
+    const final = aNumero(r[col.final]);
+    // El SADE repite a veces un movimiento en el export: mismo instante, cantidad y saldo = el mismo
+    const clave = [cod, f.fecha.getTime(), r[col.tipo], r[col.suma], cantidad, final].join("|");
+    if (final != null && cantidad && vistos.has(clave)) return;
+    vistos.add(clave);
+    movs.push({ i, codigoV: cod, fecha: f.fecha, tipo: norm(r[col.tipo]), suma: r[col.suma], cantidad: Math.abs(cantidad || 0), final });
   });
   if (!movs.length) return { meds: [], excluidas, sinDatos, conPaciente: cab.some((c) => c.includes("paciente")) };
 

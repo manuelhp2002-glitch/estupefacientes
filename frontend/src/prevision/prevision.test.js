@@ -71,7 +71,7 @@ describe("gasto según el Histórico", () => {
 
 const CAB = ["Dispensador", "Descripción", "Medicamento", "Medicamento Código", "Fecha", "Tipo", "Suma", "Cantidad", "Cantidad Final", "Cantidad Final Dispensador", "Nota"];
 const serie = (y, m, d, h = 0) => Date.UTC(y, m - 1, d, h) / 86400000 + 25569;
-const mov = (f, tipo, suma, cant, fin, cod = V, nota = "") => ["ATHOS", "", "MORFINA", cod, f, tipo, suma, cant, fin, 999, nota];
+const mov = (f, tipo, suma, cant, fin, cod = V, nota = "") => ["ATHOS", "", "MORFINA", cod, f, tipo, suma, cant, 999, fin, nota]; // 999 = saldo del cajón, no se usa
 const libro = (rows, cab = CAB) => [{ nombre: "Hoja1", filas: [["Histórico"], [], cab, ...rows] }];
 const leer = (rows, cab) => leerHistorico(reconocerInforme(libro(rows, cab)));
 
@@ -81,6 +81,16 @@ describe("lectura de informes", () => {
     expect(reconocerInforme([{ nombre: "a", filas: [["Medicamento Código", "Denominación", "Media Semanal"]] }]).tipo).toBe("consumo");
     expect(reconocerInforme([{ nombre: "a", filas: [["Estupefaciente", "Fecha", "Número Vale", "Tipo", "Cantidad", "Cantidad Final"]] }]).tipo).toBe("libro");
     expect(reconocerInforme([{ nombre: "a", filas: [["Cosa", "Otra"]] }])).toBeNull();
+  });
+  it("el stock es el total del dispensador, no el del cajón", () => {
+    const r = leer([mov(serie(2026, 11, 2), "HistoricoDevolucion", "+", 1, 3909), mov(serie(2026, 11, 1), "HistoricoDispensacion", "-", 30, 3908)]);
+    expect(r.meds[0]).toMatchObject({ stock: 3909, salidas: 30, devoluciones: 1 });
+  });
+  it("un movimiento repetido en el export se cuenta una vez", () => {
+    const rep = mov(serie(2026, 11, 2), "HistoricoDevolucion", "+", 1, 3909);
+    const r = leer([rep, mov(serie(2026, 11, 1), "HistoricoDispensacion", "-", 30, 3908), rep]);
+    expect(r.movimientos).toBe(2);
+    expect(r.meds[0].devoluciones).toBe(1);
   });
   it("una dispensación grande cuenta entera en el gasto", () => {
     const r = leer([mov(serie(2026, 11, 1), "HistoricoDispensacion", "-", 10, 5000), mov(serie(2026, 11, 14), "HistoricoReposicion", "-", 2000, 3000), mov(serie(2026, 11, 28), "HistoricoDispensacion", "-", 10, 2990)]);
