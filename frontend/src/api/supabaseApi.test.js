@@ -58,4 +58,9 @@ describe("ida y vuelta app ⇄ BD", () => {
   it("numeric de Postgres (texto) vuelve como número", () => {
     expect(aObjeto(SCHEMA.Consumos, { id: "c", media: "2.3", extra: {} }).media).toBe(2.3);
   });
+  it("una foto de stock del SADE encaja en su tabla, sin nada en extra", () => {
+    const { fila, extra } = aFila(SCHEMA.StockSade, { id: "s", codigoV: "V00655", stock: 160, fecha: "2026-12-20T13:00:00.000Z", fechaMov: "2026-11-28T09:00:00.000Z", desde: "2026-11-01T09:00:00.000Z", consumoSemanal: "", origen: "historico", fechaCarga: "2026-12-22" });
+    expect(extra).toEqual({});
+    expect(fila).toMatchObject({ codigo_v: "V00655", stock: 160, consumo_semanal: null, fecha_mov: "2026-11-28T09:00:00.000Z" });
+  });
 });

@@ -6,7 +6,7 @@ describe("umbralesDe — el catálogo guardado (Configuración) manda", () => {
     V00655: { codigoV: "V00655", nombre: "MORFINA MST 10", max: 599, min: 390 }, // Config, NO el 780 fijo
     V04740: { codigoV: "V04740", max: "", min: "" },        // sin umbrales
     V04741: { codigoV: "V04741", max: 0, min: 0 },          // 0/0 → sin umbrales
-    NUEVO: { codigoV: "Y99999", max: 50, min: 25 },         // añadido en Config, no está en el fijo
+    Y99999: { codigoV: "Y99999", max: 50, min: 25 },         // añadido en Config, no está en el fijo
   };
 
   it("usa el max/min del catálogo guardado (599, no 780)", () => {
