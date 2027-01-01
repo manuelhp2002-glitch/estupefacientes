@@ -4031,7 +4031,7 @@ function FilaPrevision({ p, onClick }) {
       </span>
       <DatoPrev etq={COLS_PREV[1]} valor={recuento ? nf1(recuento.stock) : "—"} nota={recuento ? `el ${fmtDiaMes(recuento.fecha)}` : "sin recuento"} />
       <DatoPrev etq={COLS_PREV[2]} valor={sade ? nf1(sade.stock) : "—"} nota={sade ? `el ${fmtDiaMes(sade.fecha)}` : "sin informe"}
-        nota2={sade && !foto ? "anterior al recuento" : descuadre ? `descuadre ${conSigno(descuadre)}` : base === "sade" ? "sin contrastar" : null} />
+        nota2={sade && !foto ? (recuento && dayStr(new Date(sade.fecha)) === dayStr(new Date(recuento.fecha)) ? "del día del recuento" : "anterior al recuento") : descuadre ? `descuadre ${conSigno(descuadre)}` : base === "sade" ? "sin contrastar" : null} />
       <DatoPrev etq={COLS_PREV[3]} valor={nf1(p.consumoSemanal / 7)} uds="al día" nota={`${nf1(p.consumoSemanal)} a la semana`} />
       <DatoPrev hoy etq={COLS_PREV[4]} valor={txtStock(p)} uds="uds" nota={p.manual ? "corregido a mano" : p.est.udsRecibidas ? `con ${nf1(p.est.udsRecibidas)} recibidas` : null} />
       <span className="ef-prev-pista">
