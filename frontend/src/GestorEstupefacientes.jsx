@@ -10,8 +10,9 @@ import { nombreSinCodigoV, numeroAlbaran, filtrarParaAlbaran } from "./albaran/a
 import { invRowId, tieneValor, soloEnteroNoNeg, estadoInventario, nivelEstado, borradorKey } from "./inventario/inventarioRapido.js";
 import { pedidosEnCursoA, resumenPedidoEnCurso, DIAS_RETRASO_PEDIDO } from "./inventario/pedidoEnCurso.js";
 import { accionesCuadre, fraseAccion, resumenCuadre, ORDEN_TIPO } from "./inventario/comoCuadrar.js";
-import { estimarStock, proyectar, conUmbrales, gastoCalculado, UMBRAL_AMARILLO, DIAS_MIN_CONSUMO } from "./prevision/stockEstimado.js";
+import { estimarStock, proyectar, gastoCalculado, UMBRAL_AMARILLO, DIAS_MIN_CONSUMO } from "./prevision/stockEstimado.js";
 import { reconocerInforme, leerHistorico, fotosDesdeHistorico } from "./prevision/informesSade.js";
+import { umbralesDeMed } from "./prevision/catalogoPrevision.js";
 import {
   Home, ClipboardList, History, ShieldAlert, PackageSearch, CalendarX,
   AlertTriangle, Plus, Save, X, Upload, Search, CheckCircle2, Clock,
@@ -115,6 +116,9 @@ const catalog = (grupo) =>
   (grupo === "ORAL" ? CATALOGO_ORALES : CATALOGO_IV).map(([cod, nombre, max, min]) => ({
     codigoV: cod, nombre, max, min, grupo,
   }));
+// SEMILLA: no usar para cálculos (umbrales, niveles, fechas, avisos). La fuente real
+// es el catálogo guardado en Configuración (estado `meds` / `medByV` de App). ALL_MEDS
+// solo sirve como valor inicial de `meds` y como respaldo cuando `catalogo` viene vacío.
 const ALL_MEDS = [...catalog("ORAL"), ...catalog("IV")];
 const medByV = Object.fromEntries(ALL_MEDS.map((m) => [m.codigoV, m]));
 
@@ -391,8 +395,6 @@ function makeApi(getUrl) {
    cuando hay conexión. El backend deduplica por `id`, así que reenviar la cola es
    idempotente (no duplica filas).
 --------------------------------------------------------------------------- */
-// Solo en local: con ?demo se enseña la Previsión con datos inventados (QUITAR AL INCORPORAR)
-const DEMO = !!(import.meta.env && import.meta.env.DEV) && typeof window !== "undefined" && new URLSearchParams(window.location.search).has("demo");
 const LS = {
   url: "estupefarma.appsScriptUrl",
   outbox: "estupefarma.outbox",
@@ -402,7 +404,7 @@ function lsGet(key, fallback) {
   try { const v = localStorage.getItem(key); return v == null ? fallback : JSON.parse(v); }
   catch { return fallback; }
 }
-function lsSet(key, val) { if (DEMO) return; try { localStorage.setItem(key, JSON.stringify(val)); } catch { /* cuota/privado */ } }
+function lsSet(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch { /* cuota/privado */ } }
 function lsDel(key) { try { localStorage.removeItem(key); } catch { /* noop */ } }
 
 // Base de datos activa: "sheets" (Apps Script, por defecto) o "supabase".
@@ -3707,12 +3709,14 @@ function recepcionesPedidos(pedidos) {
     .map((p) => ({ codigoV: extraerCodigoV(p.estupefaciente), fecha: p.fechaEntrada, uds: Number(p.udsRecibidas), vale: p.vale }));
 }
 
+// Umbrales del catálogo guardado en Configuración, que llega en `med`
+const umbralesPrev = (med) => { const { max, min } = umbralesDeMed(med); return { max, min }; };
 function preverMedicamento(med, consumoSemanal, { inventarios, pedidos, fotos, stockOverride }) {
   const est = estimarStock(med.codigoV, { inventarios, fotos, recepciones: recepcionesPedidos(pedidos), consumoDiario: consumoSemanal / 7 });
   const manual = stockOverride != null && stockOverride !== "";
   const stockActual = manual ? Number(stockOverride) : est.stock;
   const enCurso = pedidosEnCurso(med.codigoV, pedidos);
-  const p = proyectar({ stock: stockActual, consumoSemanal, min: med.min, max: med.max, hayPedido: enCurso.length > 0 });
+  const p = proyectar({ stock: stockActual, consumoSemanal, ...umbralesPrev(med), hayPedido: enCurso.length > 0 });
   return {
     med, consumoSemanal, est, manual, stockActual, sinDatos: stockActual == null, enCurso,
     udsEnCurso: enCurso.reduce((s, x) => s + x.uds, 0),
@@ -4042,7 +4046,7 @@ const avisoAmbar = { background: C.yellowBg, color: "#854d0e", borderRadius: 10,
 function AvisoAmbar({ children }) { return <div style={avisoAmbar}><AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} /><span>{children}</span></div>; }
 const rango = (a, b) => `${fmtDiaMes(a)} a ${fmtDiaMes(b)}`;
 // Un informe ya leído, pendiente de confirmar
-function InformeLeido({ inf, onGuardar, onDescartar }) {
+function InformeLeido({ inf, medByV, onGuardar, onDescartar }) {
   const [ocupado, setOcupado] = useState(false);
   const cat = inf.tipo === "libro" ? [] : inf.datos.meds.filter((m) => medByV[m.codigoV]);
   const fuera = inf.tipo === "libro" ? [] : inf.datos.meds.filter((m) => !medByV[m.codigoV]);
@@ -4096,7 +4100,8 @@ function InformeLeido({ inf, onGuardar, onDescartar }) {
   );
 }
 
-function AportarInformes({ fotos, onGuardarFotos, onIrADetector }) {
+function AportarInformes({ meds, fotos, onGuardarFotos, onIrADetector }) {
+  const medByV = useMemo(() => Object.fromEntries(meds.map((m) => [m.codigoV, m])), [meds]);
   const [informes, setInformes] = useState([]);
   const [errores, setErrores] = useState([]);
   const [leyendo, setLeyendo] = useState(false);
@@ -4114,7 +4119,7 @@ function AportarInformes({ fotos, onGuardarFotos, onIrADetector }) {
         if (!r) { fallos.push(`${archivo.name}: no reconozco este informe. Acepto el Histórico y el Libro.`); continue; }
         if (r.tipo === "consumo") { fallos.push(`${archivo.name}: el informe de consumo medio ya no se usa, porque no cuenta las dispensaciones grandes. El consumo se calcula con el Histórico.`); continue; }
         const datos = r.tipo === "historico" ? leerHistorico(r) : null;
-        const antes = Object.fromEntries(ALL_MEDS.map((m) => [m.codigoV, gastoDe(m.codigoV, fotos)]));
+        const antes = Object.fromEntries(meds.map((m) => [m.codigoV, gastoDe(m.codigoV, fotos)]));
         nuevos.push({ id: uid(), tipo: r.tipo, archivo, datos, antes });
       } catch (e) { fallos.push(`${archivo.name}: no se pudo leer (${e.message}).`); }
     }
@@ -4124,7 +4129,7 @@ function AportarInformes({ fotos, onGuardarFotos, onIrADetector }) {
   };
 
   const guardar = async (inf) => {
-    await onGuardarFotos(fotosDesdeHistorico(inf.datos, new Set(ALL_MEDS.map((m) => m.codigoV)), todayISO()));
+    await onGuardarFotos(fotosDesdeHistorico(inf.datos, new Set(meds.map((m) => m.codigoV)), todayISO()));
     setInformes((prev) => prev.map((x) => x.id === inf.id ? { ...x, guardado: true } : x));
   };
 
@@ -4156,7 +4161,7 @@ function AportarInformes({ fotos, onGuardarFotos, onIrADetector }) {
           <button style={btnGhost} onClick={() => onIrADetector({ historico: hist && hist.archivo, libro: lib && lib.archivo })}>Abrir en el Detector <ArrowRight size={14} /></button>
         </Card>
       )}
-      {informes.map((inf) => <InformeLeido key={inf.id} inf={inf} onGuardar={guardar} onDescartar={() => setInformes((p) => p.filter((x) => x.id !== inf.id))} />)}
+      {informes.map((inf) => <InformeLeido medByV={medByV} key={inf.id} inf={inf} onGuardar={guardar} onDescartar={() => setInformes((p) => p.filter((x) => x.id !== inf.id))} />)}
 
       <Card style={{ padding: 0, overflow: "hidden" }}>
         <div style={{ padding: "16px 20px", fontWeight: 600, color: C.text }}>Qué hace cada informe</div>
@@ -4295,7 +4300,7 @@ function Prevision({ meds, inventarios = [], pedidos = [], fotos = [], onGuardar
       <SectionTitle title="Previsión de pedidos" desc="Cuándo pedir cada estupefaciente, con el stock estimado a día de hoy."
         right={<Segmentado value={pestana} onChange={setPestana} opts={[["prevision", "Previsión", <TrendingDown size={15} key="p" />], ["informes", estrecho ? "Informes" : "Aportar informes", <Upload size={15} key="i" />], ["gasto", "Consumos", <ListChecks size={15} key="c" />]]} />} />
 
-      {pestana === "informes" && <AportarInformes fotos={fotos} onGuardarFotos={onGuardarFotos} onIrADetector={onIrADetector} />}
+      {pestana === "informes" && <AportarInformes meds={meds} fotos={fotos} onGuardarFotos={onGuardarFotos} onIrADetector={onIrADetector} />}
 
       {pestana === "prevision" && (<div className="ef-in" key="p">
         <div style={{ display: "flex", gap: "10px 20px", alignItems: "center", flexWrap: "wrap", marginBottom: 20, fontSize: 13, color: C.sub }}>
@@ -4378,18 +4383,6 @@ const NAV = [
   ["configuracion", "Configuración", Settings],
 ];
 
-/* ---------------------------------------------------------------------------
-   PREVIEW DE PREVISIÓN — SOLO LECTURA (rama feat/prevision-informes)
-   Fuera del dominio de producción la app NO escribe nada en la base de datos ni en el
-   Sheet, y no sincroniza pedidos. QUITAR AL INCORPORAR LA RAMA.
---------------------------------------------------------------------------- */
-const DOMINIO_PRODUCCION = "estupefacientes.vercel.app";
-const SOLO_LECTURA = typeof window !== "undefined" && window.location.hostname !== DOMINIO_PRODUCCION;
-function apiSoloLectura(api) {
-  const bloquear = () => Promise.reject(new Error("Vista previa de solo lectura: no se guarda nada"));
-  return { ...api, append: bloquear, appendMany: bloquear, update: bloquear, remove: bloquear };
-}
-
 export default function App() {
   const [view, setView] = useState("inicio");
   const isMobile = useIsMobile();
@@ -4397,12 +4390,11 @@ export default function App() {
   const [url, setUrl] = useState(resolveInitialUrl);
   const urlRef = useRef(url); urlRef.current = url;
   const sheetsApi = useMemo(() => makeApi(() => urlRef.current), []);
-  const api = useMemo(() => {
-    const base = DATA_BACKEND === "supabase"
+  const api = useMemo(() => (
+    DATA_BACKEND === "supabase"
       ? makeSupabaseApi({ url: ENV.VITE_SUPABASE_URL, anonKey: ENV.VITE_SUPABASE_ANON_KEY, sheetsApi })
-      : sheetsApi;
-    return SOLO_LECTURA ? apiSoloLectura(base) : base;
-  }, [sheetsApi]);
+      : sheetsApi
+  ), [sheetsApi]);
   const [openSettings, setOpenSettings] = useState(false);
   const [toast, setToast] = useState(null);
   const [syncing, setSyncing] = useState(false);
@@ -4434,14 +4426,13 @@ export default function App() {
   // Previsión (F7): los avisos «hay que pedir» se calculan al cargar, con el gasto
   // del Histórico + inventarios + pedidos ya en memoria, para que Inicio los muestre sin abrir
   // la pestaña. Máximos y mínimos, los de Configuración, igual que en Previsión.
-  const medsPrevision = useMemo(() => conUmbrales(ALL_MEDS, meds), [meds]);
   const avisosPrevision = useMemo(() => {
-    const previsiones = medsPrevision
+    const previsiones = meds
       .map((m) => { const gasto = gastoDe(m.codigoV, fotosSade); return gasto != null ? preverMedicamento(m, gasto, { inventarios, pedidos, fotos: fotosSade }) : null; })
       .filter(Boolean);
     return construirAvisos(previsiones);
-  }, [medsPrevision, inventarios, pedidos, fotosSade]);
-  const hayGasto = useMemo(() => ALL_MEDS.some((m) => gastoDe(m.codigoV, fotosSade) != null), [fotosSade]);
+  }, [meds, inventarios, pedidos, fotosSade]);
+  const hayGasto = useMemo(() => meds.some((m) => gastoDe(m.codigoV, fotosSade) != null), [meds, fotosSade]);
 
   const notify = (msg, tone = "ok") => { setToast({ msg, tone }); setTimeout(() => setToast(null), 3200); };
 
@@ -4459,19 +4450,12 @@ export default function App() {
 
   // Vuelca la cola de escrituras pendientes al backend (idempotente por id)
   const flush = async () => {
-    if (SOLO_LECTURA) return outboxRead().length; // vista previa: no se envía la cola
     const restantes = await outboxFlush(api, (op, e) => notify(`⚠️ Un cambio en ${op.sheet} no se pudo guardar y se ha apartado para revisión: ${e.message}`, "crit"));
     setPendientes(restantes); return restantes;
   };
 
   // Carga desde Sheets (incluye el catálogo de medicamentos de la hoja "Catalogo")
   const cargar = async ({ silencioso = false } = {}) => {
-    if (DEMO) {
-      const d = (await import("./prevision/demo.js")).datosDemo(ALL_MEDS);
-      setInventarios(d.inventarios); setPedidos(d.pedidos); setFotosSade(d.fotos);
-      setMeds(ALL_MEDS); setAlertas([]); setIncidencias([]); setCaducados([]);
-      return;
-    }
     if (!api.connected()) return;
     setSyncing(true);
     try {
@@ -4516,7 +4500,7 @@ export default function App() {
 
   // Supabase: cuando otro equipo guarda algo, se recargan los datos al momento
   useEffect(() => {
-    if (!api.subscribe || SOLO_LECTURA) return undefined; // en la vista previa, recargar borraría lo que estés probando
+    if (!api.subscribe) return undefined;
     return api.subscribe(() => cargar({ silencioso: true }));
     // eslint-disable-next-line
   }, [api]);
@@ -4531,7 +4515,6 @@ export default function App() {
 
   // Encola una escritura (persistida en el outbox) y la intenta enviar ya si hay conexión
   const enqueue = async (op) => {
-    if (SOLO_LECTURA) return 0; // vista previa: no se encola ni se envía nada
     const n = outboxAdd(op); setPendientes(n); return flush();
   };
 
@@ -4706,7 +4689,6 @@ export default function App() {
   datosSyncRef.current = { cnCatalogo, meds, config };
   const sincronizarPedidos = async () => {
     if (syncPedRef.current) return;
-    if (SOLO_LECTURA) return; // vista previa: no se sincroniza el Sheet
     if (!api.connected() || isOffline() || !api.leerRegistroPedidos) return;
     syncPedRef.current = true;
     setSyncPed((s) => ({ ...s, enCurso: true }));
@@ -4895,12 +4877,6 @@ export default function App() {
       {/* CONTENIDO */}
       <main style={{ flex: 1, overflowY: "auto", padding: isMobile ? "16px 14px 40px" : "28px 32px 56px", minWidth: 0 }}>
        <div style={{ maxWidth: 1480, margin: "0 auto" }}>
-        {SOLO_LECTURA && (
-          <div style={{ display: "flex", gap: 10, alignItems: "center", background: C.card, border: `1px solid ${C.border}`, borderRadius: 10, padding: "8px 12px", marginBottom: 20, fontSize: 13, color: C.sub }}>
-            <span style={{ fontFamily: FONT_MONO, fontSize: 12, color: C.accent, background: C.accentTint, borderRadius: 5, padding: "2px 6px" }}>preview</span>
-            {DEMO ? "Datos inventados para enseñar la pantalla. Nada llega a la base de datos" : "Vista previa de solo lectura: puedes probarlo todo, pero nada llega a la base de datos"}
-          </div>
-        )}
         {!connected && (
           <div style={{ background: C.yellowBg, border: `1px solid ${C.yellow}`, color: "#854d0e", borderRadius: 12, padding: "10px 14px", marginBottom: 18, fontSize: 13, display: "flex", gap: 8, alignItems: "center" }}>
             <CloudOff size={16} /> Modo local: los datos se guardan en este equipo y se sincronizarán con {BACKEND_NOMBRE} cuando haya conexión.
@@ -4912,7 +4888,7 @@ export default function App() {
         {view === "inicio" && <Inicio pedidos={pedidos} inventarios={inventarios} incidencias={incidencias} alertas={alertas} resumenAlertas={resumenAlertas} medByV={medByV} config={config} goTo={setView} avisosPrevision={avisosPrevision} hayGasto={hayGasto} />}
         {view === "inventario" && <InventarioSemanal onSaved={guardarInventario} avisos={avisosRepo} meds={meds} medByV={medByV} config={config} inventarios={inventarios} inicioFecha={invInicio && invInicio.fecha} inicioGrupo={invInicio && invInicio.grupo} onConsumidoInicio={() => setInvInicio(null)} pedidos={pedidos} onIrAPedidos={() => setView("pedidos")} />}
         {view === "anteriores" && <InventariosAnteriores inventarios={inventarios} config={config} medByV={medByV} pedidos={pedidos} onEdit={guardarEdicionInventario} onCrearIncidencia={crearIncidenciaDesdeDescuadre} onCompletar={completarInventario} onToggleCuadre={marcarCuadre} onIrAPedidos={() => setView("pedidos")} />}
-        {view === "prevision" && <Prevision meds={medsPrevision} inventarios={inventarios} pedidos={pedidos} fotos={fotosSade} onGuardarFotos={guardarFotosSade} onIrADetector={(a) => { setArchivosDetector(a); setView("detector"); }} />}
+        {view === "prevision" && <Prevision meds={meds} inventarios={inventarios} pedidos={pedidos} fotos={fotosSade} onGuardarFotos={guardarFotosSade} onIrADetector={(a) => { setArchivosDetector(a); setView("detector"); }} />}
         {view === "detector" && <DetectorAlertas onResumen={registrarResumenAlertas} onGuardarCruce={guardarCruce} sheetsConnected={connected} onNombrePaciente={() => notify("⚠️ Posible nombre de paciente detectado y excluido del procesamiento", "crit")} medByV={medByV} archivos={archivosDetector} />}
         {view === "alertas" && <AlertasView alertas={alertas} onEstado={marcarAlerta} onPedir={pedirDesdeAlerta} />}
         {view === "pedidos" && <RegistroPedidos pedidos={pedidos} onCreate={crearPedido} onUpdate={actualizarPedido} meds={meds} cnMap={cnMap} cnCatalogo={cnCatalogo} prefill={pedidoPrefill} clearPrefill={() => setPedidoPrefill(null)} config={config} onSaveConfig={guardarConfig} onLeerRegistro={leerRegistroPedidos} onListPedidos={listarPedidosServidor} onConfirmSync={confirmarSyncPedidos} syncPed={syncPed} onSyncAhora={sincronizarPedidos} onAplicarSheet={aplicarCambioSheet} onMantenerApp={mantenerPedidoApp} />}

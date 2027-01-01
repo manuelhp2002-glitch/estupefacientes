@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { estimarStock, proyectar, conUmbrales, gastoCalculado, recuentosDe } from "./stockEstimado.js";
+import { estimarStock, proyectar, gastoCalculado, recuentosDe } from "./stockEstimado.js";
+import { umbralesDeMed } from "./catalogoPrevision.js";
 import { reconocerInforme, leerHistorico, fotosDesdeHistorico, aFechaSade, aNumero } from "./informesSade.js";
 
 process.env.TZ = "Atlantic/Canary";
@@ -147,13 +148,7 @@ describe("lectura de informes", () => {
 });
 
 describe("umbrales de Configuración", () => {
-  const base = [{ codigoV: "A", nombre: "Uno", max: 100, min: 50 }, { codigoV: "B", nombre: "Dos", max: 80, min: 40 }];
-  it("mandan sobre los del catálogo original, también como texto", () => {
-    expect(conUmbrales(base, [{ codigoV: "A", max: "200", min: 0 }])).toEqual([{ codigoV: "A", nombre: "Uno", max: 200, min: 0 }, base[1]]);
-  });
-  it("vacíos en Configuración: no se avisa ni se recupera el original", () => {
-    const [m] = conUmbrales(base, [{ codigoV: "A", max: null, min: null }]);
-    expect(proyectar({ stock: 10, consumoSemanal: 7, ...m, hoy: HOY })).toMatchObject({ tieneUmbrales: false, urgencia: "none" });
-  });
-  it("sin catálogo guardado se usan los originales", () => { expect(conUmbrales(base, [])).toEqual(base); });
+  const fechas = (med) => { const { max, min } = umbralesDeMed(med); return proyectar({ stock: 10, consumoSemanal: 7, max, min, hoy: HOY }); };
+  it("sirven también como texto", () => { expect(fechas({ max: "5", min: "0" }).cruceLab.dias).toBe(5); });
+  it("vacíos: no se avisa", () => { expect(fechas({ max: null, min: "" })).toMatchObject({ tieneUmbrales: false, urgencia: "none" }); });
 });

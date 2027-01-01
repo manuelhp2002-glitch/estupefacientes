@@ -96,16 +96,6 @@ export function estimarStock(codigoV, { inventarios, fotos, recepciones, consumo
   };
 }
 
-/**
- * Los medicamentos de `base` con el máximo y el mínimo de `catalogo` (Configuración).
- * Vacío en Configuración = sin aviso; si el medicamento no está allí, se queda con los de `base`.
- */
-export function conUmbrales(base, catalogo) {
-  const porCodigo = new Map((catalogo || []).map((m) => [m.codigoV, m]));
-  const num = (v) => (vacio(v) || !Number.isFinite(Number(v)) ? "" : Number(v));
-  return base.map((m) => { const c = porCodigo.get(m.codigoV); return c ? { ...m, max: num(c.max), min: num(c.min) } : m; });
-}
-
 // Fechas en las que el stock de hoy baja de MAX (laboratorio) y de MIN (COFARTE).
 export function proyectar({ stock, consumoSemanal, min, max, hayPedido = false, hoy = new Date() }) {
   const h = inicioDia(hoy);
